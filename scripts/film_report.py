@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+"""Report PDF per un singolo film: metriche, grafici e pagina LaTeX.
+
+Uso:
+
+    python scripts/film_report.py --film "Estranea" --compare "Film A" "Film B" --out out/
+    python scripts/film_report.py --film "Estranea" --csv weekly.csv --out out/   # senza database
+
+I dati settimanali vengono letti dalla vista v_weekly_enriched (fonte comingsoon, territorio IT);
+la scheda del film (budget, generi, durata, ...) dalla tabella movies, tramite il movie_id delle righe lette.
+Il filtro e' sul titolo normalizzato (lower(btrim(...)), come la colonna title_key), NON sul movie_id:
+un abbinamento errato non deve far entrare righe di altri film (es. il concerto BTS).
+
+Con --csv il database non si usa: il CSV ha le colonne della vista (external_movie_title, week_start,
+rank, weekly_gross, total_gross, screen_count, weeks_in_release, gross_per_screen, distributor), ma
+senza movie_id non c'e' scheda film: budget e metadati risultano non disponibili e il grafico del budget
+viene saltato.
+
+ATTENZIONE: weekly_gross e' l'incasso del WEEKEND (giovedi-domenica), come lo pubblica
+ComingSoon ("Inc. weekend"); total_gross e' il cumulato. Per questo la somma dei
+weekly_gross e' piu' bassa del totale.
+"""
+import argparse
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import pandas as pd
+from matplotlib.ticker import FuncFormatter
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from app.db import get_connection
+
+SOURCE_NAME = "comingsoon"
+TERRITORY = "IT"
+
+# Palette di riferimento (dataviz): slot 1 blu, 2 arancio, 3 acqua; sequenziale blu.
+INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
+BLUE, BLUE_LIGHT, ORANGE, AQUA = "#257de0", "#84b9f3", "#f47230", "#00b894"
+MESI = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"]
+EXPECTED_COLS = [
+    "external_movie_title", "week_start", "rank", "weekly_gross", "total_gross",
+    "screen_count", "weeks_in_release", "gross_per_screen", "distributor",
+]
+NUMERIC_COLS = ["weekly_gross", "total_gross", "gross_per_screen"]
+
+
+# ---------------------------------------------------------------- formattazione
+def it_int(x):
+    return f"{x:,.0f}".replace(",", ".")
+
+
+def it_dec(x, nd=1, signed=False):
+    s = f"{x:+,.{nd}f}" if signed else f"{x:,.{nd}f}"
+    return s.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def day_label(ts):
+    return f"{ts.day} {MESI[ts.month - 1]}"
+
+
+def tex_escape(s):
+    for a, b in [("\\", r"\textbackslash{}"), ("&", r"\&"), ("%", r"\%"), ("$", r"\$"),
+                 ("#", r"\#"), ("_", r"\_"), ("{", r"\{"), ("}", r"\}"),
+                 ("~", r"\textasciitilde{}"), ("^", r"\textasciicircum{}")]:
+        s = s.replace(a, b)
+    return s
+
+
+def or_nd(value, fmt=str):
+    return "n/d" if value is None or value != value else fmt(value)
+
+
+# ---------------------------------------------------------------- dati
+def _title_key(title):
+    return title.strip().lower()   # stessa normalizzazione di title_key nel DB
+
+
+def _finish(df):
+    df["week_start"] = pd.to_datetime(df["week_start"])
+    for c in NUMERIC_COLS:
+        df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)   # Decimal/None -> float/NaN
+    df["title_key"] = df["external_movie_title"].map(_title_key)
+    return df.sort_values(["title_key", "week_start"])
+
+
+def load_weekly_csv(csv_path):
+    df = pd.read_csv(csv_path)
+    missing = set(EXPECTED_COLS) - set(df.columns)
+    if missing:
+        sys.exit(f"Colonne mancanti nel CSV: {sorted(missing)}")
+    if "movie_id" not in df.columns:
+        df["movie_id"] = None
+    return _finish(df)
+
+
+def load_weekly_db(conn, titles):
+    """Righe settimanali dei titoli indicati, filtrate sul titolo normalizzato (non sul movie_id)."""
+    keys = sorted({_title_key(t) for t in titles})
+    cols = EXPECTED_COLS + ["movie_id", "match_status"]
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT {", ".join(cols)}
+            FROM v_weekly_enriched
+            WHERE source_name = %s AND territory = %s
+              AND lower(btrim(external_movie_title)) = ANY(%s)
+            ORDER BY week_start
+            """,
+            (SOURCE_NAME, TERRITORY, keys),
+        )
+        rows = cur.fetchall()
+    return _finish(pd.DataFrame(rows, columns=cols))
+
+
+def film_rows(df, title):
+    key = _title_key(title)  # filtro per titolo, NON per movie_id (vedi abbinamenti errati)
+    f = df[df["title_key"] == key].reset_index(drop=True)
+    if f.empty:
+        sys.exit(f"Nessuna riga per il titolo '{title}'")
+    gaps = f["week_start"].diff().dropna().dt.days
+    if (gaps != 7).any():
+        print(f"ATTENZIONE: '{title}' ha settimane non consecutive: {gaps.tolist()}", file=sys.stderr)
+    if list(f["weeks_in_release"]) != list(range(1, len(f) + 1)):
+        print(f"ATTENZIONE: '{title}' ha weeks_in_release non 1..n: {list(f['weeks_in_release'])}",
+              file=sys.stderr)
+    return f
+
+
+def single_movie_id(f, title):
+    """movie_id del film: deve essere uno solo su tutte le righe, altrimenti ci si ferma.
+
+    Intercetta anche i film con abbinamento in needs_review (o unmatched/no_match): movie_id vuoto.
+    """
+    ids = f["movie_id"]
+    if ids.isna().any() or ids.nunique() != 1:
+        stati = sorted({str(s) for s in f["match_status"].dropna()}) if "match_status" in f else []
+        valori = sorted({int(i) for i in ids.dropna()})
+        sys.exit(
+            f"'{title}': movie_id non univoco ({len(valori)} valori {valori}, "
+            f"{int(ids.isna().sum())} righe senza movie_id su {len(f)}); stato abbinamento: {stati or 'n/d'}. "
+            "Risolvi l'abbinamento (scripts/resolve_matches.py --review) prima di generare il report."
+        )
+    return int(ids.iloc[0])
+
+
+def load_movie(conn, movie_id):
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT title, release_date, genres, runtime, vote_average, budget, revenue "
+            "FROM movies WHERE id = %s",
+            (movie_id,),
+        )
+        row = cur.fetchone()
+    if row is None:
+        sys.exit(f"movie_id {movie_id} assente nella tabella movies")
+    title, release, genres, runtime, vote, budget, revenue = row
+    return {"tmdb_title": title, "release_date": release, "genres": genres, "runtime": runtime,
+            "vote_average": vote, "budget": float(budget or 0), "revenue": float(revenue or 0)}
+
+
+EMPTY_MOVIE = {"tmdb_title": None, "release_date": None, "genres": None, "runtime": None,
+               "vote_average": None, "budget": 0.0, "revenue": 0.0}
+
+
+def compute(f, meta):
+    m = {}
+    n = len(f)
+    w, t = f["weekly_gross"].astype(float), f["total_gross"].astype(float)
+    m["n"] = n
+    m["opening"], m["opening_rank"] = w.iloc[0], int(f["rank"].iloc[0])
+    m["opening_screens"], m["opening_per_screen"] = int(f["screen_count"].iloc[0]), float(f["gross_per_screen"].iloc[0])
+    best = int(w.idxmax())
+    m["best_idx"], m["best_gross"], m["best_rank"] = best, w.iloc[best], int(f["rank"].iloc[best])
+    m["top5"], m["top10"] = int((f["rank"] <= 5).sum()), int((f["rank"] <= 10).sum())
+    m["total"] = t.iloc[-1]
+    m["wow"] = (w.pct_change() * 100).tolist()                      # variazione % weekend su weekend
+    # giorni lun-mer che precedono ogni weekend: differenza tra totali meno il weekend (ricavato)
+    prev = t.shift(1).fillna(0)
+    m["extra"] = (t - prev - w).clip(lower=0).tolist()
+    m["budget"] = float(meta["budget"])
+    m["usd_per_eur"] = float(meta["usd_per_eur"])
+    m["recovered"] = t.iloc[-1] * m["usd_per_eur"] / m["budget"] * 100 if m["budget"] > 0 else None
+    # quanti weekend consecutivi in fondo hanno un calo > 50%
+    drops = [x for x in m["wow"][1:] if x == x]
+    k = 0
+    for x in reversed(drops):
+        if x < -50:
+            k += 1
+        else:
+            break
+    m["steep_from"] = n - k + 1 if k >= 2 else None               # weekend da cui il calo supera il 50%
+    return m
+
+
+def compare_index(df, titles):
+    """Incasso weekend, indice 100 = secondo weekend (weeks_in_release == 2)."""
+    out = {}
+    for ttl in titles:
+        g = film_rows(df, ttl)
+        base = g.loc[g["weeks_in_release"] == 2, "weekly_gross"]
+        if base.empty or base.iloc[0] <= 0:
+            continue
+        g = g[g["weeks_in_release"] >= 2]
+        out[ttl] = (g["weeks_in_release"].tolist(), (g["weekly_gross"] / base.iloc[0] * 100).tolist())
+    return out
+
+
+# ---------------------------------------------------------------- grafici
+def style(ax):
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color(AXIS)
+    ax.tick_params(colors=INK2, labelsize=9, length=3)
+    ax.yaxis.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+
+
+def heading(fig, title, subtitle=None):
+    fig.text(0.01, 0.975, title, ha="left", va="top", fontsize=12.5, fontweight="bold", color=INK)
+    if subtitle:
+        fig.text(0.01, 0.905, subtitle, ha="left", va="top", fontsize=9, color=INK2)
+
+
+def xlabels(f):
+    return [f"{int(n)}°\n{day_label(d)}" for n, d in zip(f["weeks_in_release"], f["week_start"])]
+
+
+def save(fig, out, name):
+    fig.savefig(out / f"{name}.pdf")
+    fig.savefig(out / f"{name}.png", dpi=200)
+    plt.close(fig)
+
+
+def fig_incasso(f, m, out):
+    fig, ax = plt.subplots(figsize=(7.2, 3.6))
+    fig.subplots_adjust(top=0.78, bottom=0.17, left=0.10, right=0.98)
+    x = range(m["n"])
+    w = f["weekly_gross"].astype(float)
+    ax.bar(x, w, width=0.58, color=BLUE, edgecolor="white", linewidth=1.5, label="Weekend (gio–dom)")
+    ax.bar(x, m["extra"], width=0.58, bottom=w, color=BLUE_LIGHT, edgecolor="white", linewidth=1.5,
+           label="Lun–mer prima del weekend (ricavato)")
+    for i, r in enumerate(f["rank"]):
+        ax.text(i, w.iloc[i] + m["extra"][i] + 18000, f"#{int(r)}", ha="center", va="bottom",
+                fontsize=9, color=INK2)
+    ax.set_xticks(list(x))
+    ax.set_xticklabels(xlabels(f))
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: it_int(v / 1000)))
+    ax.set_ylabel("migliaia di €", color=INK2, fontsize=9)
+    ax.set_ylim(0, (w + pd.Series(m["extra"])).max() * 1.15)
+    style(ax)
+    ax.legend(frameon=False, fontsize=8.5, loc="upper right", labelcolor=INK2)
+    b = m["best_idx"]
+    first_up = m["wow"][1] if m["n"] > 1 else None
+    if b > 0 and first_up is not None:
+        title = f"Il weekend migliore è il {b + 1}°: {it_int(m['best_gross'])} € ({it_dec(first_up, 1, True)}% sul debutto)"
+    else:
+        title = f"Il weekend migliore è il debutto: {it_int(m['best_gross'])} €"
+    heading(fig, title, "Incasso in Italia per settimana di programmazione; sopra le barre la posizione in classifica")
+    save(fig, out, "fig1_incasso")
+
+
+def fig_budget(f, m, out):
+    fig, ax = plt.subplots(figsize=(7.2, 3.3))
+    fig.subplots_adjust(top=0.76, bottom=0.17, left=0.10, right=0.86)
+    x = list(range(m["n"]))
+    t = f["total_gross"].astype(float) * m["usd_per_eur"]
+    ax.plot(x, t, color=BLUE, linewidth=2, marker="o", markersize=6, markeredgecolor="white", markeredgewidth=1.5)
+    ax.axhline(m["budget"], color=INK2, linewidth=1.2, linestyle=(0, (4, 3)))
+    ax.text(-0.35, m["budget"] + 0.08e6, f"Budget {it_dec(m['budget'] / 1e6, 1)} M\\$", va="bottom", ha="left",
+            fontsize=9, color=INK2)
+    ax.text(m["n"] - 0.5, t.iloc[-1], f"{it_dec(t.iloc[-1] / 1e6, 2)} M", va="center", ha="left",
+            fontsize=9, color=INK, fontweight="bold")
+    ax.set_xlim(-0.4, m["n"] + 0.1)
+    ax.set_xticks(x)
+    ax.set_xticklabels(xlabels(f))
+    ax.set_ylim(0, max(m["budget"], t.max()) * 1.12)
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: it_dec(v / 1e6, 1)))
+    ax.set_ylabel("milioni", color=INK2, fontsize=9)
+    style(ax)
+    heading(fig, f"Dopo {m['n']} weekend ha recuperato il {it_dec(m['recovered'], 1)}% del budget",
+            f"Incasso Italia cumulato (€) contro budget (US\\$); cambio applicato: 1 € = {it_dec(m['usd_per_eur'], 2)} \\$")
+    save(fig, out, "fig2_budget")
+
+
+def fig_trend(f, m, out):
+    fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.8))
+    fig.subplots_adjust(top=0.70, bottom=0.20, left=0.07, right=0.98, wspace=0.38)
+    x = list(range(m["n"]))
+    panels = [("Posizione in classifica", f["rank"], True, lambda v, _: f"{int(v)}"),
+              ("Schermi", f["screen_count"], False, lambda v, _: it_int(v)),
+              ("€ per schermo (weekend)", f["gross_per_screen"], False, lambda v, _: it_int(v))]
+    for ax, (ttl, s, inv, fmt) in zip(axes, panels):
+        ax.plot(x, s, color=BLUE, linewidth=2, marker="o", markersize=5, markeredgecolor="white", markeredgewidth=1)
+        ax.set_title(ttl, loc="left", fontsize=9, color=INK2)
+        ax.set_xticks(x)
+        ax.set_xticklabels([f"{int(n)}°" for n in f["weeks_in_release"]])
+        ax.yaxis.set_major_formatter(FuncFormatter(fmt))
+        if inv:
+            ax.set_ylim(max(f["rank"]) + 2, 1)
+        else:
+            ax.set_ylim(0, max(s) * 1.15)
+        style(ax)
+    peak = int(f["screen_count"].max())
+    heading(fig, f"Gli schermi toccano il massimo ({it_int(peak)}) al {int(f['screen_count'].idxmax()) + 1}° weekend",
+            "Posizione, schermi e incasso per schermo: tre scale diverse, quindi tre grafici separati")
+    save(fig, out, "fig3_andamento")
+
+
+def fig_variazione(f, m, out):
+    fig, ax = plt.subplots(figsize=(7.2, 3.1))
+    fig.subplots_adjust(top=0.76, bottom=0.17, left=0.10, right=0.98)
+    wow = m["wow"][1:]
+    x = list(range(1, m["n"]))
+    ax.bar(x, wow, width=0.55, color=BLUE, edgecolor="white", linewidth=1.5)
+    ax.axhline(0, color=AXIS, linewidth=1)
+    for xi, v in zip(x, wow):
+        ax.text(xi, v + (4 if v >= 0 else -4), f"{it_dec(v, 1, True)}%", ha="center",
+                va="bottom" if v >= 0 else "top", fontsize=9, color=INK)
+    ax.set_xticks(x)
+    ax.set_xticklabels([f"{int(n)}° su {int(n) - 1}°" for n in f["weeks_in_release"].iloc[1:]])
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{int(v)}%"))
+    ax.set_ylim(min(wow + [0]) * 1.25, max(wow + [0]) * 1.5 + 12)
+    style(ax)
+    if m["steep_from"]:
+        title = f"Dal {m['steep_from']}° weekend il calo supera il 50% ogni settimana"
+    else:
+        title = "Variazione dell'incasso weekend su weekend"
+    heading(fig, title, "Variazione percentuale dell'incasso del weekend rispetto al weekend precedente")
+    save(fig, out, "fig4_variazione")
+
+
+def fig_confronto(f, m, idx, meta, out):
+    fig, ax = plt.subplots(figsize=(7.2, 3.6))
+    fig.subplots_adjust(top=0.76, bottom=0.17, left=0.08, right=0.80)
+    colors = {meta["title"]: BLUE}
+    for ttl, c in zip(meta["compare"], [ORANGE, AQUA]):
+        colors[ttl] = c
+    focus = meta["title"]
+    for ttl, (wk, vals) in idx.items():
+        lw = 2.4 if ttl == focus else 1.8
+        ax.plot(wk, vals, color=colors.get(ttl, INK2), linewidth=lw, marker="o", markersize=5.5,
+                markeredgecolor="white", markeredgewidth=1.2, zorder=3 if ttl == focus else 2)
+        if len(wk) < max(len(v[0]) for v in idx.values()):      # serie che finisce prima: etichetta sotto il punto
+            ax.text(wk[-1], vals[-1] - 5, f"{ttl} {it_dec(vals[-1], 0)}", va="top", ha="center", fontsize=9, color=INK)
+        else:
+            ax.text(wk[-1] + 0.12, vals[-1], f"{ttl} {it_dec(vals[-1], 0)}", va="center", ha="left",
+                    fontsize=9, color=INK)
+    ax.axhline(100, color=AXIS, linewidth=1)
+    ax.set_xlim(1.8, 6.1)
+    ax.set_xticks(range(2, 7))
+    ax.set_xticklabels([f"{i}°" for i in range(2, 7)])
+    ax.set_ylim(0, 115)
+    ax.set_ylabel("indice (2° weekend = 100)", color=INK2, fontsize=9)
+    style(ax)
+    t3 = {k: dict(zip(*v)).get(3) for k, v in idx.items()}
+    others = [k for k in idx if k != focus and t3.get(k) is not None]
+    if focus in t3 and t3[focus] is not None and others:
+        o = min(others, key=lambda k: t3[k])
+        title = (f"Al 3° weekend {focus} tiene ({it_dec(t3[focus], 0)}) mentre {o} scende a {it_dec(t3[o], 0)}")
+    else:
+        title = f"Tenuta di {focus} rispetto ai film usciti nelle stesse settimane"
+    heading(fig, title, "Incasso del weekend, indice 100 = secondo weekend di programmazione")
+    save(fig, out, "fig5_confronto")
+
+
+# ---------------------------------------------------------------- testo del report
+def takeaways(f, m, idx, meta):
+    t = []
+    t.append(f"Debutto al {m['opening_rank']}° posto con {it_int(m['opening'])}~\\texteuro{{}} su "
+             f"{it_int(m['opening_screens'])} schermi ({it_int(m['opening_per_screen'])}~\\texteuro{{}} per schermo).")
+    if m["n"] > 1:
+        up = m["wow"][1]
+        d_screens = int(f["screen_count"].iloc[1] - f["screen_count"].iloc[0])
+        d_ps = (f["gross_per_screen"].iloc[1] / f["gross_per_screen"].iloc[0] - 1) * 100
+        verbo = "in crescita" if up > 0 else "in calo"
+        frase = (f"Secondo weekend {verbo} ({it_dec(up, 1, True)}\\%) con {d_screens:+d} schermi; "
+                 f"l'incasso per schermo varia del {it_dec(d_ps, 1, True)}\\%")
+        if up > 0 and d_screens > 0 and d_ps < 0:
+            frase += ", quindi la crescita dipende in parte dagli schermi aggiunti."
+        else:
+            frase += "."
+        t.append(frase)
+    t.append(f"Resta nei primi 5 per {m['top5']} weekend e nei primi 10 per {m['top10']}.")
+    if m["steep_from"]:
+        t.append(f"Dal {m['steep_from']}° weekend perde più della metà dell'incasso ogni settimana.")
+    if m["recovered"] is not None:
+        senza_cambio = " (senza conversione di valuta)" if m["usd_per_eur"] == 1.0 else ""
+        t.append(f"Incasso totale in Italia: {it_int(m['total'])}~\\texteuro{{}}, pari al "
+                 f"{it_dec(m['recovered'], 1)}\\% del budget{senza_cambio}.")
+    else:
+        t.append(f"Incasso totale in Italia: {it_int(m['total'])}~\\texteuro{{}} (budget non disponibile).")
+    focus = meta["title"]
+    at3 = {k: dict(zip(*v)).get(3) for k, v in idx.items()}
+    if at3.get(focus) is not None and len(at3) > 1:
+        parti = [f"{tex_escape(k)} {it_dec(v, 0)}" for k, v in at3.items() if v is not None]
+        t.append("Al 3° weekend, con indice 100 al secondo: " + ", ".join(parti) + ".")
+    return t
+
+
+def week_table(f, m):
+    rows = []
+    for i, r in f.iterrows():
+        var = "--" if i == 0 else it_dec(m["wow"][i], 1, True) + r"\%"
+        rows.append(" & ".join([
+            f"{int(r['weeks_in_release'])}° ({day_label(r['week_start'])})", f"{int(r['rank'])}",
+            it_int(r["weekly_gross"]), it_int(r["screen_count"]), it_int(r["gross_per_screen"]),
+            it_int(r["total_gross"]), var]) + r" \\")
+    return "\n".join(rows)
+
+
+TEX = r"""\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,textcomp}
+\IfFileExists{italian.ldf}{\usepackage[italian]{babel}}{}% sillabazione italiana se installata
+\usepackage{booktabs,graphicx,array,enumitem,xcolor}
+\usepackage[margin=18mm]{geometry}
+\definecolor{ink2}{HTML}{666666}
+\setlength{\parindent}{0pt}
+\setlist[itemize]{leftmargin=1.2em,itemsep=2pt,topsep=3pt}
+\pagestyle{empty}
+\begin{document}
+{\LARGE\bfseries @@TITLE@@}\\[2pt]
+{\small\color{ink2} Report film · Italia · dati ComingSoon.it e TMDb · generato il @@DATE@@}
+
+\vspace{8pt}
+\begin{tabular}{@{}ll@{\hspace{2em}}ll@{}}
+\textbf{Titolo internazionale} & @@TMDB_TITLE@@ & \textbf{Uscita} & @@RELEASE@@ \\
+\textbf{Generi} & @@GENRES@@ & \textbf{Durata} & @@RUNTIME@@ \\
+\textbf{Voto TMDb} & @@VOTE@@ & \textbf{Distributore} & @@DISTRIBUTOR@@ \\
+\textbf{Budget} & @@BUDGET@@ & \textbf{Incasso mondiale} & @@WORLD@@ \\
+\end{tabular}
+
+\vspace{8pt}
+\textbf{Spunti per il creator}
+\begin{itemize}
+@@TAKEAWAYS@@
+\end{itemize}
+
+\vspace{6pt}
+\includegraphics[width=\linewidth]{fig1_incasso.pdf}
+
+\includegraphics[width=\linewidth]{fig4_variazione.pdf}
+
+\includegraphics[width=\linewidth]{fig3_andamento.pdf}
+
+\includegraphics[width=\linewidth]{fig5_confronto.pdf}
+
+@@FIG_BUDGET@@
+
+\vspace{4pt}
+\begin{minipage}{\linewidth}
+\textbf{Dati per weekend}\\[3pt]
+{\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Settimana & Pos. & Weekend (\texteuro) & Schermi & \texteuro/schermo & Totale (\texteuro) & Var. \\
+\midrule
+@@ROWS@@
+\bottomrule
+\end{tabular}}
+\end{minipage}
+
+\vspace{8pt}
+\textbf{Note sui dati}
+\begin{itemize}\small
+\item L'incasso settimanale in classifica è quello del \emph{weekend} (giovedì--domenica), il totale è il cumulato: per questo la somma dei weekend è più bassa del totale.
+\item Le barre chiare del primo grafico (giorni lunedì--mercoledì) sono ricavate dalla differenza tra due totali successivi meno il weekend: sono una stima.
+@@BUDGET_NOTE@@
+@@WORLD_NOTE@@
+\item @@COMPARE_NOTE@@
+\end{itemize}
+\end{document}
+"""
+
+
+def build_report(f, m, idx, meta, out, distributor):
+    has_budget = m["budget"] > 0
+    has_world = meta["revenue"] > 0
+    fx_note = ", cioè nessuna conversione" if m["usd_per_eur"] == 1.0 else ""
+    rep = {
+        "TITLE": tex_escape(meta["title"]),
+        "DATE": date.today().strftime("%d/%m/%Y"),
+        "TMDB_TITLE": tex_escape(or_nd(meta["tmdb_title"])),
+        "RELEASE": or_nd(meta["release_date"], lambda d: pd.Timestamp(d).strftime("%d/%m/%Y")),
+        "GENRES": tex_escape(or_nd(meta["genres"])),
+        "RUNTIME": or_nd(meta["runtime"], lambda v: f"{int(v)} min"),
+        "VOTE": or_nd(meta["vote_average"], lambda v: f"{it_dec(v, 1)}/10"),
+        "DISTRIBUTOR": tex_escape(or_nd(distributor)),
+        "BUDGET": it_int(meta["budget"]) + r" \$" if has_budget else "non disponibile",
+        "WORLD": it_int(meta["revenue"]) + r" \$" if has_world else "non disponibile",
+        "TAKEAWAYS": "\n".join(r"\item " + s for s in takeaways(f, m, idx, meta)),
+        "ROWS": week_table(f, m),
+        "FIG_BUDGET": r"\includegraphics[width=\linewidth]{fig2_budget.pdf}" if has_budget else "",
+        "BUDGET_NOTE": (r"\item Budget in dollari, incasso in euro: il rapporto usa il cambio indicato nel grafico "
+                        rf"del budget (1 \texteuro{{}} = {it_dec(m['usd_per_eur'], 2)} \${fx_note}). "
+                        "È un confronto indicativo: l'incasso è lordo al botteghino, non il ricavo del produttore."
+                        if has_budget else r"\item Budget TMDb non disponibile: grafico e rapporto sul budget omessi."),
+        "WORLD_NOTE": "" if has_world else
+        r"\item L'incasso mondiale TMDb vale 0: rapporto sul mondiale e quota Italia non sono calcolabili.",
+        "COMPARE_NOTE": tex_escape(
+            f"Confronto con {', '.join(meta['compare'])}: stesso indice sul secondo weekend di ciascun film."
+            if meta["compare"] else "Nessun film di confronto indicato."),
+    }
+    tex = TEX
+    for k, v in rep.items():
+        tex = tex.replace(f"@@{k}@@", v)
+    (out / "report.tex").write_text(tex, encoding="utf-8")
+    r = subprocess.run(["latexmk", "-pdf", "-interaction=nonstopmode", "-halt-on-error", "report.tex"],
+                       cwd=out, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stdout[-2500:], file=sys.stderr)
+        sys.exit("Compilazione LaTeX fallita")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--film", required=True)
+    ap.add_argument("--compare", nargs="*", default=[])
+    ap.add_argument("--usd-per-eur", type=float, default=1.0)
+    ap.add_argument("--csv")   # opzionale: per provare senza database
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    if a.csv:
+        df = load_weekly_csv(a.csv)
+        f = film_rows(df, a.film)
+        movie = dict(EMPTY_MOVIE)
+    else:
+        with get_connection(role="ro") as conn:
+            df = load_weekly_db(conn, [a.film] + a.compare)
+            f = film_rows(df, a.film)
+            movie = load_movie(conn, single_movie_id(f, a.film))
+
+    meta = {"title": f["external_movie_title"].iloc[0], "compare": a.compare,
+            "usd_per_eur": a.usd_per_eur, **movie}
+    m = compute(f, meta)
+    idx = compare_index(df, [meta["title"]] + a.compare)
+
+    plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": "white", "axes.facecolor": "white"})
+    fig_incasso(f, m, out)
+    if m["budget"] > 0:
+        fig_budget(f, m, out)
+    fig_trend(f, m, out)
+    fig_variazione(f, m, out)
+    fig_confronto(f, m, idx, meta, out)
+    build_report(f, m, idx, meta, out, f["distributor"].iloc[0])
+
+    recovered = it_dec(m["recovered"], 1) + "%" if m["recovered"] is not None else "n/d"
+    print(f"Totale Italia: {it_int(m['total'])} | budget recuperato: {recovered}")
+    print("Var. % weekend:", [round(x, 1) for x in m["wow"][1:]])
+    print("Lun-mer ricavati:", [round(x) for x in m["extra"]])
+    print("Indici:", {k: [round(v, 1) for v in vals] for k, (_, vals) in idx.items()})
+    print(f"PDF: {out / 'report.pdf'}")
+
+
+if __name__ == "__main__":
+    main()
