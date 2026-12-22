@@ -33,17 +33,42 @@ FILM_LINK_HREF = re.compile(r"(?:https?://[^/]+)?/film/[^/]+/\d+/scheda/?$")
 FILM_ID_FROM_HREF = re.compile(r"/film/[^/]+/(\d+)/scheda/?$")
 COMINGSOON_ORIGIN = "https://www.comingsoon.it"
 
-# Cerca solo i campi della card di classifica (etichette semplici, NIENTE markdown).
-# Le card senza "Settimane:"/"Schermi:" (es. widget USA in fondo pagina, altri box)
-# non producono match e vengono scartate automaticamente.
-FIELDS_PATTERN = re.compile(
-    r"Settimane:\s*(\d+)\s*"
-    r"Distribuzione:\s*(.+?)\s*"
-    r"Inc\.?\s*weekend:\s*€\s*([\d\.\,]+)\s*"
-    r"Schermi:\s*(\d+)\s*"
-    r"Inc\.?\s*totale:\s*€\s*([\d\.\,]+)",
-    re.DOTALL | re.IGNORECASE
-)
+# Campi della card di classifica, uno per uno: ComingSoon ha cambiato piu' volte le etichette
+# (fino a novembre 2026 "Inc. weekend" in euro; da dicembre "Spett. Weekend", cioe' gli spettatori,
+# e non l'incasso del weekend). Un'etichetta mancante non deve far perdere tutta la riga.
+# Etichette semplici, NIENTE markdown. Le card senza i campi obbligatori (es. widget USA in $,
+# altri box) non producono match e vengono scartate.
+_NUM = r"([\d\.\,]+)"
+_LABEL_END = r"(?=\s*(?:Inc\.?\s*(?:weekend|totale)|Spett\.?\s*(?:weekend|totale)|Schermi:|$))"
+FIELD_PATTERNS = {
+    "weeks": re.compile(r"Settimane:\s*(\d+)", re.IGNORECASE),
+    "distributor": re.compile(r"Distribuzione:\s*(.+?)\s*" + _LABEL_END, re.IGNORECASE | re.DOTALL),
+    "screens": re.compile(r"Schermi:\s*(\d+)", re.IGNORECASE),
+    "total_gross": re.compile(r"Inc\.?\s*totale:\s*\u20ac\s*" + _NUM, re.IGNORECASE),
+    # facoltativi: dipendono dal formato della pagina
+    "weekend_gross": re.compile(r"Inc\.?\s*weekend:\s*\u20ac\s*" + _NUM, re.IGNORECASE),
+    "weekend_admissions": re.compile(r"Spett\.?\s*weekend:\s*" + _NUM, re.IGNORECASE),
+    "total_admissions": re.compile(r"Spett\.?\s*totale:\s*" + _NUM, re.IGNORECASE),
+}
+REQUIRED_FIELDS = ("weeks", "distributor", "screens", "total_gross")
+
+
+def extract_card_fields(text: str) -> Optional[dict]:
+    """Campi di una card di classifica, o None se non e' una riga di classifica completa.
+
+    Serve l'incasso totale in euro piu' almeno uno tra incasso e spettatori del weekend.
+    """
+    found = {}
+    for name, pattern in FIELD_PATTERNS.items():
+        match = pattern.search(text)
+        if match:
+            found[name] = match.group(1)
+    if any(name not in found for name in REQUIRED_FIELDS):
+        return None
+    if "weekend_gross" not in found and "weekend_admissions" not in found:
+        return None
+    return found
+
 
 RANK_PATTERN = re.compile(r"\b(\d{1,2})\b")
 
@@ -151,11 +176,16 @@ def parse_boxoffice_page(html: str, requested_date: Optional[date] = None) -> Li
             parents.append(parent)
             parent = parent.parent
 
+        # I campi si cercano prima nel testo del link; solo se la scheda li tiene fuori dal link
+        # (vecchio layout) si ricorre al testo dei contenitori. Mai mescolare le due fonti: il
+        # contenitore puo' includere altre card e un campo mancante verrebbe preso dalla card accanto.
         parent_text = "\n".join(part.get_text("\n", strip=True) for part in parents)
         combined_text = "\n".join([entry_text, parent_text])
 
-        fields_match = FIELDS_PATTERN.search(combined_text)
-        if not fields_match:
+        fields = extract_card_fields(entry_text)
+        if fields is None and "Settimane:" not in entry_text:
+            fields = extract_card_fields(combined_text)
+        if fields is None:
             # Non è una riga di classifica completa (es. widget secondario,
             # sezione "film più attesi", box USA in $ invece che €, ecc.)
             continue
@@ -171,8 +201,6 @@ def parse_boxoffice_page(html: str, requested_date: Optional[date] = None) -> Li
             continue
         seen_ranks.add(rank_int)
 
-        weeks, distributor, weekend_gross, screens, total_gross = fields_match.groups()
-
         href = a.get("href", "")
         id_match = FILM_ID_FROM_HREF.search(href)
         source_url = href if href.startswith("http") else f"{COMINGSOON_ORIGIN}{href}"
@@ -185,15 +213,25 @@ def parse_boxoffice_page(html: str, requested_date: Optional[date] = None) -> Li
                 week_end=week_end,
                 rank=rank_int,
                 external_movie_title=title,
-                distributor=" ".join(distributor.split()),
-                weekly_gross=parse_euro(weekend_gross),
-                total_gross=parse_euro(total_gross),
-                screen_count=parse_int(screens),
-                weeks_in_release=int(weeks),
+                distributor=" ".join(fields["distributor"].split()),
+                weekly_gross=parse_euro(fields["weekend_gross"]) if "weekend_gross" in fields else None,
+                total_gross=parse_euro(fields["total_gross"]),
+                screen_count=parse_int(fields["screens"]),
+                weeks_in_release=int(fields["weeks"]),
+                weekend_admissions=parse_int(fields["weekend_admissions"]) if "weekend_admissions" in fields else None,
+                total_admissions=parse_int(fields["total_admissions"]) if "total_admissions" in fields else None,
                 movie_id=None,
                 source_movie_id=id_match.group(1) if id_match else None,
                 source_url=source_url,
             )
+        )
+
+    if not records and "Settimane:" in soup.get_text(" ", strip=True):
+        # La pagina ha delle schede di classifica ma nessuna e' stata riconosciuta: ComingSoon ha
+        # quasi certamente cambiato le etichette. Meglio un errore chiaro che una settimana vuota.
+        raise RuntimeError(
+            "Pagina ComingSoon con schede di classifica ma nessuna riconosciuta: formato cambiato? "
+            f"Campi obbligatori: {', '.join(REQUIRED_FIELDS)} e incasso o spettatori del weekend"
         )
 
     records.sort(key=lambda r: r.rank)
