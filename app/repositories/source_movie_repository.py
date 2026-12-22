@@ -107,6 +107,21 @@ class SourceMovieRepository:
                 (movie_id, ref_id, movie_id),
             )
 
+    def title_using_movie(self, conn, ref_id: int, movie_id: int) -> str | None:
+        """Titolo di un altro film della stessa fonte che ha già questo movie_id TMDB, se esiste."""
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT o.title FROM source_movies s
+                JOIN source_movies o ON o.source_name = s.source_name AND o.movie_id = %s AND o.id <> s.id
+                WHERE s.id = %s
+                ORDER BY o.id LIMIT 1
+                """,
+                (movie_id, ref_id),
+            )
+            row = cur.fetchone()
+        return row[0] if row else None
+
     def replace_candidates(self, conn, ref_id: int, candidates: list) -> None:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM match_candidates WHERE source_movie_id = %s", (ref_id,))

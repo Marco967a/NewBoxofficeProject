@@ -125,6 +125,7 @@ class MovieMatchingService:
                     )
                     try:
                         ranked, decision = self.evaluate(item["title"], estimated)
+                        decision = self._guard_already_used(conn, item["id"], decision)
                         if not dry_run:
                             self._persist(conn, item["id"], ranked, decision)
                             conn.commit()
@@ -164,6 +165,22 @@ class MovieMatchingService:
                 summary.lines.append(f"[avviso] connessione al database persa alla chiusura: {exc}")
 
         return summary
+
+    def _guard_already_used(self, conn, ref_id: int, decision: Decision) -> Decision:
+        """Un film TMDB già abbinato a un altro film della fonte non si assegna in automatico.
+
+        Due titoli diversi con lo stesso movie_id sono quasi sempre un abbinamento sbagliato (e farebbero
+        entrare righe altrui nei report): si manda in revisione, dove una persona decide.
+        """
+        if decision.status != "auto":
+            return decision
+        other = self.source_movie_repository.title_using_movie(conn, ref_id, decision.best.tmdb_id)
+        if other is None:
+            return decision
+        return Decision(
+            "needs_review", decision.best,
+            f"tmdb={decision.best.tmdb_id} e' gia' abbinato a {other!r} (score={decision.best.score})",
+        )
 
     def _persist(self, conn, ref_id: int, ranked: list[Candidate], decision: Decision) -> None:
         if decision.status == "auto":

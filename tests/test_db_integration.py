@@ -335,6 +335,25 @@ class MatchingIntegrationTests(_DatabaseTestCase):
         )
         self.assertEqual([(100,)], self.q("SELECT movie_id FROM weekly_box_office"))
 
+    def test_tmdb_id_already_used_by_another_film_goes_to_review(self):
+        self.seed("Odissea", "1")
+        self.seed("Odissea Reloaded", "2")
+        tmdb = FakeTMDB(
+            search={"Odissea": [_tmdb_result(100, "Odissea")],
+                    "Odissea Reloaded": [_tmdb_result(100, "Odissea")]},
+            details={100: _details(100, "Odissea")},
+        )
+        self.resolve(tmdb, limit=1)  # il primo film prende il 100
+
+        summary = self.resolve(tmdb)  # il secondo candiderebbe lo stesso id
+
+        self.assertEqual((0, 1), (summary.auto, summary.needs_review))
+        self.assertEqual(
+            [(None, "needs_review")],
+            self.q("SELECT movie_id, match_status FROM source_movies WHERE source_movie_id = '2'"),
+        )
+        self.assertEqual([(100,), (None,)], self.q("SELECT movie_id FROM weekly_box_office ORDER BY source_movie_ref"))
+
     def test_only_matched_films_are_downloaded_into_movies(self):
         self.seed("Odissea", "1")
         self.seed("Titolo Ignoto", "2")
