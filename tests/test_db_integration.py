@@ -126,6 +126,38 @@ class DatabaseIntegrationTests(_DatabaseTestCase):
 
     # --- upsert settimanale -----------------------------------------------------------------
 
+    def test_new_format_row_stores_admissions_and_no_weekend_gross(self):
+        row = _record("Film A", 1, "10", weekend_admissions=1282224, total_admissions=1775708)
+        row.update(weekly_gross=None, total_gross=15925870.0)
+
+        self.repo.upsert_records(self.conn, [row])
+        self.conn.commit()
+
+        self.assertEqual(
+            [(None, 15925870, 1282224, 1775708)],
+            self.q("SELECT weekly_gross, total_gross::int, weekend_admissions, total_admissions "
+                   "FROM v_weekly_enriched"),
+        )
+
+    def test_reload_in_new_format_keeps_weekend_gross_already_stored(self):
+        self.repo.upsert_records(self.conn, [_record("Film A", 1, "10", gross=1000.0)])
+        new = _record("Film A", 1, "10", weekend_admissions=500)
+        new.update(weekly_gross=None, total_gross=2500.0)
+
+        self.repo.upsert_records(self.conn, [new])
+        self.conn.commit()
+
+        self.assertEqual(
+            [(1000, 2500, 500)],
+            self.q("SELECT weekly_gross::int, total_gross::int, weekend_admissions FROM weekly_box_office"),
+        )
+
+    def test_negative_admissions_are_rejected(self):
+        import psycopg2
+        with self.assertRaises(psycopg2.errors.CheckViolation):
+            self.repo.upsert_records(self.conn, [_record("Film A", 1, "10", weekend_admissions=-1)])
+        self.conn.rollback()
+
     def test_upsert_links_source_movies_and_is_idempotent(self):
         rows = [_record("Film A", 1, "10"), _record("Film B", 2, "20")]
         self.assertEqual(2, self.repo.upsert_records(self.conn, rows))

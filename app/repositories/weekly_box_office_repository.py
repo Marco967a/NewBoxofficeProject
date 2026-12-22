@@ -93,16 +93,20 @@ class WeeklyBoxOfficeRepository:
                     _get(r, "total_gross"),
                     _get(r, "screen_count"),
                     _get(r, "weeks_in_release"),
+                    _get(r, "weekend_admissions"),
+                    _get(r, "total_admissions"),
                     ingestion_run_id,
                 )
             )
 
-        # movie_id e source_movie_ref non vengono mai azzerati da un caricamento che non li conosce.
+        # movie_id, source_movie_ref e i valori che il formato della pagina non pubblica (incasso weekend,
+        # spettatori) non vengono mai azzerati da un caricamento che non li conosce.
         sql = """
             INSERT INTO weekly_box_office (
                 source_name, territory, week_start, week_end, rank, movie_id, source_movie_ref,
                 external_movie_title, distributor, weekly_gross,
-                total_gross, screen_count, weeks_in_release, ingestion_run_id
+                total_gross, screen_count, weeks_in_release, weekend_admissions, total_admissions,
+                ingestion_run_id
             )
             VALUES %s
             ON CONFLICT (source_name, territory, week_start, title_key)
@@ -113,10 +117,12 @@ class WeeklyBoxOfficeRepository:
                 movie_id = COALESCE(EXCLUDED.movie_id, weekly_box_office.movie_id),
                 source_movie_ref = COALESCE(EXCLUDED.source_movie_ref, weekly_box_office.source_movie_ref),
                 distributor = EXCLUDED.distributor,
-                weekly_gross = EXCLUDED.weekly_gross,
+                weekly_gross = COALESCE(EXCLUDED.weekly_gross, weekly_box_office.weekly_gross),
                 total_gross = EXCLUDED.total_gross,
                 screen_count = EXCLUDED.screen_count,
                 weeks_in_release = EXCLUDED.weeks_in_release,
+                weekend_admissions = COALESCE(EXCLUDED.weekend_admissions, weekly_box_office.weekend_admissions),
+                total_admissions = COALESCE(EXCLUDED.total_admissions, weekly_box_office.total_admissions),
                 ingestion_run_id = EXCLUDED.ingestion_run_id,
                 updated_at = now()
         """

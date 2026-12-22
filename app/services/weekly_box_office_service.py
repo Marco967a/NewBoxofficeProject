@@ -41,6 +41,8 @@ class WeeklyBoxOfficeService:
             "total_gross": self._get_record_value(record, "total_gross"),
             "screen_count": self._get_record_value(record, "screen_count"),
             "weeks_in_release": self._get_record_value(record, "weeks_in_release"),
+            "weekend_admissions": self._get_record_value(record, "weekend_admissions"),
+            "total_admissions": self._get_record_value(record, "total_admissions"),
             "movie_id": self._get_record_value(record, "movie_id"),
             "source_movie_id": self._get_record_value(record, "source_movie_id"),
             "source_url": self._get_record_value(record, "source_url"),
