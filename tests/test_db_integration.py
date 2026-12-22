@@ -152,6 +152,34 @@ class DatabaseIntegrationTests(_DatabaseTestCase):
             self.q("SELECT weekly_gross::int, total_gross::int, weekend_admissions FROM weekly_box_office"),
         )
 
+    def test_export_uses_admissions_only_for_weeks_that_have_them(self):
+        from scripts import export_site_data as ex
+        old, new = date(2026, 11, 19), date(2026, 12, 17)
+        rows = [_record("Film A", 1, "10", gross=900.0, week_start=old),
+                _record("Film B", 2, "20", gross=100.0, week_start=old)]
+        for i, title in enumerate(("Film A", "Film B"), start=1):
+            r = _record(title, i, str(10 * i), week_start=new, weekend_admissions=1000 // i)
+            r["weekly_gross"] = None
+            rows.append(r)
+        self.repo.upsert_records(self.conn, rows)
+        self.conn.commit()
+
+        self.assertEqual("weekend_admissions", ex._pick_metric(self.conn, "comingsoon", "IT", new))
+        self.assertEqual("weekend_gross", ex._pick_metric(self.conn, "comingsoon", "IT", old))
+        self.assertEqual(
+            [{"week_start": "2026-12-17", "value": 1500, "titles": 2}],
+            ex._weekly_trend(self.conn, "comingsoon", "IT", "weekend_admissions", 8),
+        )
+        self.assertEqual(
+            [{"week_start": "2026-11-19", "value": 1000.0, "titles": 2}],
+            ex._weekly_trend(self.conn, "comingsoon", "IT", "weekend_gross", 8),
+        )
+        self.assertEqual(
+            [(1, "Film A", 1000), (2, "Film B", 500)],
+            [(t["rank"], t["title"], t["value"])
+             for t in ex._top_titles(self.conn, "comingsoon", "IT", "weekend_admissions", new, 5)],
+        )
+
     def test_negative_admissions_are_rejected(self):
         import psycopg2
         with self.assertRaises(psycopg2.errors.CheckViolation):

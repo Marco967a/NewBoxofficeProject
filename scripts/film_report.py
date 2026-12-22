@@ -16,7 +16,12 @@ rank, weekly_gross, total_gross, screen_count, weeks_in_release, gross_per_scree
 senza movie_id non c'e' scheda film: budget e metadati risultano non disponibili e il grafico del budget
 viene saltato.
 
-ATTENZIONE: weekly_gross e' l'incasso del WEEKEND (giovedi-domenica), come lo pubblica
+Dal 17 dicembre 2026 ComingSoon non pubblica piu' l'incasso del weekend in euro ma gli spettatori
+(weekend_admissions/total_admissions): il report usa l'unita' disponibile per il film. Un film con righe
+nei due formati (alcune settimane con incasso, altre con spettatori) non ha una serie continua: il
+report si ferma con un messaggio chiaro. Il totale in euro (total_gross) c'e' sempre.
+
+ATTENZIONE: weekly_gross (quando c'e') e' l'incasso del WEEKEND (giovedi-domenica), come lo pubblica
 ComingSoon ("Inc. weekend"); total_gross e' il cumulato. Per questo la somma dei
 weekly_gross e' piu' bassa del totale.
 """
@@ -50,7 +55,19 @@ EXPECTED_COLS = [
     "external_movie_title", "week_start", "rank", "weekly_gross", "total_gross",
     "screen_count", "weeks_in_release", "gross_per_screen", "distributor",
 ]
-NUMERIC_COLS = ["weekly_gross", "total_gross", "gross_per_screen"]
+OPTIONAL_COLS = ["weekend_admissions", "total_admissions"]   # assenti nei CSV vecchi
+NUMERIC_COLS = ["weekly_gross", "total_gross", "gross_per_screen"] + OPTIONAL_COLS
+# Unita' del weekend: incasso in euro (fino a novembre 2026) o spettatori (da dicembre 2026)
+UNITS = {
+    "gross": {"col": "weekly_gross", "tot": "total_gross", "label": "€", "name": "incasso",
+              "ylabel": "migliaia di €", "per_screen": "€ per schermo (weekend)", "tex": r"~\texteuro{}",
+              "table_w": r"Weekend (\texteuro)", "table_ps": r"\texteuro/schermo",
+              "ps_phrase": "l'incasso per schermo varia del"},
+    "admissions": {"col": "weekend_admissions", "tot": "total_admissions", "label": "spettatori", "name": "spettatori",
+                   "ylabel": "migliaia di spettatori", "per_screen": "spettatori per schermo (weekend)",
+                   "tex": " spettatori", "table_w": "Weekend (spett.)", "table_ps": "Spett./schermo",
+                   "ps_phrase": "gli spettatori per schermo variano del"},
+}
 
 
 # ---------------------------------------------------------------- formattazione
@@ -97,15 +114,16 @@ def load_weekly_csv(csv_path):
     missing = set(EXPECTED_COLS) - set(df.columns)
     if missing:
         sys.exit(f"Colonne mancanti nel CSV: {sorted(missing)}")
-    if "movie_id" not in df.columns:
-        df["movie_id"] = None
+    for c in ["movie_id"] + OPTIONAL_COLS:
+        if c not in df.columns:
+            df[c] = None
     return _finish(df)
 
 
 def load_weekly_db(conn, titles):
     """Righe settimanali dei titoli indicati, filtrate sul titolo normalizzato (non sul movie_id)."""
     keys = sorted({_title_key(t) for t in titles})
-    cols = EXPECTED_COLS + ["movie_id", "match_status"]
+    cols = EXPECTED_COLS + OPTIONAL_COLS + ["movie_id", "match_status"]
     with conn.cursor() as cur:
         cur.execute(
             f"""
@@ -133,6 +151,20 @@ def film_rows(df, title):
         print(f"ATTENZIONE: '{title}' ha weeks_in_release non 1..n: {list(f['weeks_in_release'])}",
               file=sys.stderr)
     return f
+
+
+def film_unit(f, title, strict=True):
+    """Unita' della serie del weekend del film: 'gross' o 'admissions'; None se non c'e' una serie continua."""
+    if f["weekly_gross"].notna().all():
+        return "gross"
+    if f["weekend_admissions"].notna().all():
+        return "admissions"
+    if strict:
+        sys.exit(
+            f"'{title}': le settimane hanno unita' miste (incasso weekend fino a novembre 2026, spettatori da "
+            "dicembre 2026) o dati mancanti: non c'e' una serie continua, report non generato."
+        )
+    return None
 
 
 def single_movie_id(f, title):
@@ -171,24 +203,28 @@ EMPTY_MOVIE = {"tmdb_title": None, "release_date": None, "genres": None, "runtim
                "vote_average": None, "budget": 0.0, "revenue": 0.0}
 
 
-def compute(f, meta):
-    m = {}
+def compute(f, meta, unit):
+    m = {"unit": unit, "u": UNITS[unit]}
     n = len(f)
-    w, t = f["weekly_gross"].astype(float), f["total_gross"].astype(float)
+    w, t = f[m["u"]["col"]].astype(float), f[m["u"]["tot"]].astype(float)
+    if t.isna().any():   # spettatori totali assenti: i giorni lun-mer non si possono ricavare
+        t = t.fillna(w.cumsum())
+    m["per_screen"] = (w / f["screen_count"].astype(float)).tolist()
     m["n"] = n
     m["opening"], m["opening_rank"] = w.iloc[0], int(f["rank"].iloc[0])
-    m["opening_screens"], m["opening_per_screen"] = int(f["screen_count"].iloc[0]), float(f["gross_per_screen"].iloc[0])
+    m["opening_screens"], m["opening_per_screen"] = int(f["screen_count"].iloc[0]), float(m["per_screen"][0])
     best = int(w.idxmax())
     m["best_idx"], m["best_gross"], m["best_rank"] = best, w.iloc[best], int(f["rank"].iloc[best])
     m["top5"], m["top10"] = int((f["rank"] <= 5).sum()), int((f["rank"] <= 10).sum())
-    m["total"] = t.iloc[-1]
+    m["total"] = t.iloc[-1]                                        # nell'unita' del weekend
+    m["total_eur"] = float(f["total_gross"].iloc[-1])             # totale in euro: c'e' in entrambi i formati
     m["wow"] = (w.pct_change() * 100).tolist()                      # variazione % weekend su weekend
     # giorni lun-mer che precedono ogni weekend: differenza tra totali meno il weekend (ricavato)
     prev = t.shift(1).fillna(0)
     m["extra"] = (t - prev - w).clip(lower=0).tolist()
     m["budget"] = float(meta["budget"])
     m["usd_per_eur"] = float(meta["usd_per_eur"])
-    m["recovered"] = t.iloc[-1] * m["usd_per_eur"] / m["budget"] * 100 if m["budget"] > 0 else None
+    m["recovered"] = m["total_eur"] * m["usd_per_eur"] / m["budget"] * 100 if m["budget"] > 0 else None
     # quanti weekend consecutivi in fondo hanno un calo > 50%
     drops = [x for x in m["wow"][1:] if x == x]
     k = 0
@@ -206,11 +242,16 @@ def compare_index(df, titles):
     out = {}
     for ttl in titles:
         g = film_rows(df, ttl)
-        base = g.loc[g["weeks_in_release"] == 2, "weekly_gross"]
+        unit = film_unit(g, ttl, strict=False)
+        if unit is None:
+            print(f"ATTENZIONE: '{ttl}' escluso dal confronto (unita' miste o dati mancanti)", file=sys.stderr)
+            continue
+        col = UNITS[unit]["col"]    # l'indice e' adimensionale: un film in euro e uno in spettatori si confrontano
+        base = g.loc[g["weeks_in_release"] == 2, col]
         if base.empty or base.iloc[0] <= 0:
             continue
         g = g[g["weeks_in_release"] >= 2]
-        out[ttl] = (g["weeks_in_release"].tolist(), (g["weekly_gross"] / base.iloc[0] * 100).tolist())
+        out[ttl] = (g["weeks_in_release"].tolist(), (g[col] / base.iloc[0] * 100).tolist())
     return out
 
 
@@ -245,27 +286,29 @@ def fig_incasso(f, m, out):
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
     fig.subplots_adjust(top=0.78, bottom=0.17, left=0.10, right=0.98)
     x = range(m["n"])
-    w = f["weekly_gross"].astype(float)
+    u = m["u"]
+    w = f[u["col"]].astype(float)
     ax.bar(x, w, width=0.58, color=BLUE, edgecolor="white", linewidth=1.5, label="Weekend (gio–dom)")
     ax.bar(x, m["extra"], width=0.58, bottom=w, color=BLUE_LIGHT, edgecolor="white", linewidth=1.5,
            label="Lun–mer prima del weekend (ricavato)")
+    top = (w + pd.Series(m["extra"])).max()
     for i, r in enumerate(f["rank"]):
-        ax.text(i, w.iloc[i] + m["extra"][i] + 18000, f"#{int(r)}", ha="center", va="bottom",
+        ax.text(i, w.iloc[i] + m["extra"][i] + top * 0.012, f"#{int(r)}", ha="center", va="bottom",
                 fontsize=9, color=INK2)
     ax.set_xticks(list(x))
     ax.set_xticklabels(xlabels(f))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: it_int(v / 1000)))
-    ax.set_ylabel("migliaia di €", color=INK2, fontsize=9)
-    ax.set_ylim(0, (w + pd.Series(m["extra"])).max() * 1.15)
+    ax.set_ylabel(u["ylabel"], color=INK2, fontsize=9)
+    ax.set_ylim(0, top * 1.15)
     style(ax)
     ax.legend(frameon=False, fontsize=8.5, loc="upper right", labelcolor=INK2)
     b = m["best_idx"]
     first_up = m["wow"][1] if m["n"] > 1 else None
     if b > 0 and first_up is not None:
-        title = f"Il weekend migliore è il {b + 1}°: {it_int(m['best_gross'])} € ({it_dec(first_up, 1, True)}% sul debutto)"
+        title = f"Il weekend migliore è il {b + 1}°: {it_int(m['best_gross'])} {u['label']} ({it_dec(first_up, 1, True)}% sul debutto)"
     else:
-        title = f"Il weekend migliore è il debutto: {it_int(m['best_gross'])} €"
-    heading(fig, title, "Incasso in Italia per settimana di programmazione; sopra le barre la posizione in classifica")
+        title = f"Il weekend migliore è il debutto: {it_int(m['best_gross'])} {u['label']}"
+    heading(fig, title, f"{u['name'].capitalize()} in Italia per settimana di programmazione; sopra le barre la posizione in classifica")
     save(fig, out, "fig1_incasso")
 
 
@@ -298,7 +341,7 @@ def fig_trend(f, m, out):
     x = list(range(m["n"]))
     panels = [("Posizione in classifica", f["rank"], True, lambda v, _: f"{int(v)}"),
               ("Schermi", f["screen_count"], False, lambda v, _: it_int(v)),
-              ("€ per schermo (weekend)", f["gross_per_screen"], False, lambda v, _: it_int(v))]
+              (m["u"]["per_screen"], pd.Series(m["per_screen"]), False, lambda v, _: it_int(v))]
     for ax, (ttl, s, inv, fmt) in zip(axes, panels):
         ax.plot(x, s, color=BLUE, linewidth=2, marker="o", markersize=5, markeredgecolor="white", markeredgewidth=1)
         ax.set_title(ttl, loc="left", fontsize=9, color=INK2)
@@ -312,7 +355,7 @@ def fig_trend(f, m, out):
         style(ax)
     peak = int(f["screen_count"].max())
     heading(fig, f"Gli schermi toccano il massimo ({it_int(peak)}) al {int(f['screen_count'].idxmax()) + 1}° weekend",
-            "Posizione, schermi e incasso per schermo: tre scale diverse, quindi tre grafici separati")
+            f"Posizione, schermi e {m['u']['name']} per schermo: tre scale diverse, quindi tre grafici separati")
     save(fig, out, "fig3_andamento")
 
 
@@ -334,8 +377,10 @@ def fig_variazione(f, m, out):
     if m["steep_from"]:
         title = f"Dal {m['steep_from']}° weekend il calo supera il 50% ogni settimana"
     else:
-        title = "Variazione dell'incasso weekend su weekend"
-    heading(fig, title, "Variazione percentuale dell'incasso del weekend rispetto al weekend precedente")
+        title = ("Variazione dell'incasso weekend su weekend" if m["unit"] == "gross"
+                 else "Variazione degli spettatori weekend su weekend")
+    heading(fig, title, "Variazione percentuale " + ("dell'incasso" if m["unit"] == "gross" else "degli spettatori")
+            + " del weekend rispetto al weekend precedente")
     save(fig, out, "fig4_variazione")
 
 
@@ -376,15 +421,16 @@ def fig_confronto(f, m, idx, meta, out):
 # ---------------------------------------------------------------- testo del report
 def takeaways(f, m, idx, meta):
     t = []
-    t.append(f"Debutto al {m['opening_rank']}° posto con {it_int(m['opening'])}~\\texteuro{{}} su "
-             f"{it_int(m['opening_screens'])} schermi ({it_int(m['opening_per_screen'])}~\\texteuro{{}} per schermo).")
+    tex_u = m["u"]["tex"]
+    t.append(f"Debutto al {m['opening_rank']}° posto con {it_int(m['opening'])}{tex_u} su "
+             f"{it_int(m['opening_screens'])} schermi ({it_int(m['opening_per_screen'])}{tex_u} per schermo).")
     if m["n"] > 1:
         up = m["wow"][1]
         d_screens = int(f["screen_count"].iloc[1] - f["screen_count"].iloc[0])
-        d_ps = (f["gross_per_screen"].iloc[1] / f["gross_per_screen"].iloc[0] - 1) * 100
+        d_ps = (m["per_screen"][1] / m["per_screen"][0] - 1) * 100
         verbo = "in crescita" if up > 0 else "in calo"
         frase = (f"Secondo weekend {verbo} ({it_dec(up, 1, True)}\\%) con {d_screens:+d} schermi; "
-                 f"l'incasso per schermo varia del {it_dec(d_ps, 1, True)}\\%")
+                 f"{m['u']['ps_phrase']} {it_dec(d_ps, 1, True)}\\%")
         if up > 0 and d_screens > 0 and d_ps < 0:
             frase += ", quindi la crescita dipende in parte dagli schermi aggiunti."
         else:
@@ -395,10 +441,10 @@ def takeaways(f, m, idx, meta):
         t.append(f"Dal {m['steep_from']}° weekend perde più della metà dell'incasso ogni settimana.")
     if m["recovered"] is not None:
         senza_cambio = " (senza conversione di valuta)" if m["usd_per_eur"] == 1.0 else ""
-        t.append(f"Incasso totale in Italia: {it_int(m['total'])}~\\texteuro{{}}, pari al "
+        t.append(f"Incasso totale in Italia: {it_int(m['total_eur'])}~\\texteuro{{}}, pari al "
                  f"{it_dec(m['recovered'], 1)}\\% del budget{senza_cambio}.")
     else:
-        t.append(f"Incasso totale in Italia: {it_int(m['total'])}~\\texteuro{{}} (budget non disponibile).")
+        t.append(f"Incasso totale in Italia: {it_int(m['total_eur'])}~\\texteuro{{}} (budget non disponibile).")
     focus = meta["title"]
     at3 = {k: dict(zip(*v)).get(3) for k, v in idx.items()}
     if at3.get(focus) is not None and len(at3) > 1:
@@ -413,7 +459,7 @@ def week_table(f, m):
         var = "--" if i == 0 else it_dec(m["wow"][i], 1, True) + r"\%"
         rows.append(" & ".join([
             f"{int(r['weeks_in_release'])}° ({day_label(r['week_start'])})", f"{int(r['rank'])}",
-            it_int(r["weekly_gross"]), it_int(r["screen_count"]), it_int(r["gross_per_screen"]),
+            it_int(r[m["u"]["col"]]), it_int(r["screen_count"]), it_int(m["per_screen"][i]),
             it_int(r["total_gross"]), var]) + r" \\")
     return "\n".join(rows)
 
@@ -464,7 +510,7 @@ TEX = r"""\documentclass[10pt,a4paper]{article}
 {\small
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-Settimana & Pos. & Weekend (\texteuro) & Schermi & \texteuro/schermo & Totale (\texteuro) & Var. \\
+Settimana & Pos. & @@TABLE_W@@ & Schermi & @@TABLE_PS@@ & Totale (\texteuro) & Var. \\
 \midrule
 @@ROWS@@
 \bottomrule
@@ -474,7 +520,7 @@ Settimana & Pos. & Weekend (\texteuro) & Schermi & \texteuro/schermo & Totale (\
 \vspace{8pt}
 \textbf{Note sui dati}
 \begin{itemize}\small
-\item L'incasso settimanale in classifica è quello del \emph{weekend} (giovedì--domenica), il totale è il cumulato: per questo la somma dei weekend è più bassa del totale.
+@@UNIT_NOTE@@
 \item Le barre chiare del primo grafico (giorni lunedì--mercoledì) sono ricavate dalla differenza tra due totali successivi meno il weekend: sono una stima.
 @@BUDGET_NOTE@@
 @@WORLD_NOTE@@
@@ -501,6 +547,14 @@ def build_report(f, m, idx, meta, out, distributor):
         "WORLD": it_int(meta["revenue"]) + r" \$" if has_world else "non disponibile",
         "TAKEAWAYS": "\n".join(r"\item " + s for s in takeaways(f, m, idx, meta)),
         "ROWS": week_table(f, m),
+        "TABLE_W": m["u"]["table_w"],
+        "TABLE_PS": m["u"]["table_ps"],
+        "UNIT_NOTE": (
+            r"\item L'incasso settimanale in classifica è quello del \emph{weekend} (giovedì--domenica), il totale è il "
+            r"cumulato: per questo la somma dei weekend è più bassa del totale." if m["unit"] == "gross" else
+            r"\item Dal 17 dicembre 2026 ComingSoon pubblica gli \emph{spettatori} del weekend (giovedì--domenica) al "
+            r"posto dell'incasso in euro: le colonne del weekend e i grafici sono in spettatori, il totale in tabella "
+            r"resta l'incasso cumulato in euro."),
         "FIG_BUDGET": r"\includegraphics[width=\linewidth]{fig2_budget.pdf}" if has_budget else "",
         "BUDGET_NOTE": (r"\item Budget in dollari, incasso in euro: il rapporto usa il cambio indicato nel grafico "
                         rf"del budget (1 \texteuro{{}} = {it_dec(m['usd_per_eur'], 2)} \${fx_note}). "
@@ -546,7 +600,7 @@ def main():
 
     meta = {"title": f["external_movie_title"].iloc[0], "compare": a.compare,
             "usd_per_eur": a.usd_per_eur, **movie}
-    m = compute(f, meta)
+    m = compute(f, meta, film_unit(f, a.film))
     idx = compare_index(df, [meta["title"]] + a.compare)
 
     plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": "white", "axes.facecolor": "white"})
@@ -559,7 +613,7 @@ def main():
     build_report(f, m, idx, meta, out, f["distributor"].iloc[0])
 
     recovered = it_dec(m["recovered"], 1) + "%" if m["recovered"] is not None else "n/d"
-    print(f"Totale Italia: {it_int(m['total'])} | budget recuperato: {recovered}")
+    print(f"Unita' del weekend: {m['u']['label']} | Totale Italia: {it_int(m['total_eur'])} € | budget recuperato: {recovered}")
     print("Var. % weekend:", [round(x, 1) for x in m["wow"][1:]])
     print("Lun-mer ricavati:", [round(x) for x in m["extra"]])
     print("Indici:", {k: [round(v, 1) for v in vals] for k, (_, vals) in idx.items()})

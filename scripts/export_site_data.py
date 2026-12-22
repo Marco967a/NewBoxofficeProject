@@ -17,12 +17,22 @@ if str(REPO_ROOT) not in sys.path:
 from app.db import get_connection
 from app.health import FAIL, WARN, run_health_checks
 
+SCHEMA_VERSION = 2   # v2: value + metric al posto di total_gross/weekly_gross (incasso o spettatori)
 TREND_WEEKS = 8
 TOP_N = 5
 
 
 def _num(value):
     return float(value) if isinstance(value, Decimal) else value
+
+
+# Metrica mostrata sul sito. Fino a novembre 2026 ComingSoon pubblicava l'incasso del weekend in euro;
+# da dicembre pubblica solo gli spettatori. I due non si mescolano in una serie: l'export usa la metrica
+# dell'ultima settimana e della serie include solo le settimane che la hanno.
+METRICS = {
+    "weekend_gross": {"column": "weekly_gross", "label": "Incasso del weekend", "unit": "EUR"},
+    "weekend_admissions": {"column": "weekend_admissions", "label": "Spettatori del weekend", "unit": "spettatori"},
+}
 
 
 def _latest_week(conn, source_name, territory):
@@ -34,13 +44,33 @@ def _latest_week(conn, source_name, territory):
         return cur.fetchone()[0]
 
 
-def _weekly_trend(conn, source_name, territory, weeks):
+def _pick_metric(conn, source_name, territory, week_start) -> str:
+    """Metrica dell'ultima settimana: l'incasso weekend se c'e', altrimenti gli spettatori."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT week_start, sum(weekly_gross), count(*)
+            SELECT count(weekly_gross), count(weekend_admissions)
             FROM weekly_box_office
-            WHERE source_name = %s AND territory = %s
+            WHERE source_name = %s AND territory = %s AND week_start = %s
+            """,
+            (source_name, territory, week_start),
+        )
+        gross, admissions = cur.fetchone()
+    if gross:
+        return "weekend_gross"
+    if admissions:
+        return "weekend_admissions"
+    raise SystemExit(f"nessuna metrica del weekend (incasso o spettatori) per la settimana {week_start}, nessun export")
+
+
+def _weekly_trend(conn, source_name, territory, metric, weeks):
+    column = METRICS[metric]["column"]  # solo da METRICS: mai da input esterno
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT week_start, sum({column}), count(*)
+            FROM weekly_box_office
+            WHERE source_name = %s AND territory = %s AND {column} IS NOT NULL
             GROUP BY week_start
             ORDER BY week_start DESC
             LIMIT %s
@@ -49,18 +79,19 @@ def _weekly_trend(conn, source_name, territory, weeks):
         )
         rows = cur.fetchall()
     return [
-        {"week_start": str(week_start), "total_gross": _num(total), "titles": count}
+        {"week_start": str(week_start), "value": _num(total), "titles": count}
         for week_start, total, count in reversed(rows)
     ]
 
 
-def _top_titles(conn, source_name, territory, week_start, limit):
+def _top_titles(conn, source_name, territory, metric, week_start, limit):
+    column = METRICS[metric]["column"]
     with conn.cursor() as cur:
         cur.execute(
-            """
-            SELECT rank, external_movie_title, weekly_gross, screen_count
+            f"""
+            SELECT rank, external_movie_title, {column}, screen_count
             FROM weekly_box_office
-            WHERE source_name = %s AND territory = %s AND week_start = %s
+            WHERE source_name = %s AND territory = %s AND week_start = %s AND {column} IS NOT NULL
             ORDER BY rank
             LIMIT %s
             """,
@@ -68,8 +99,8 @@ def _top_titles(conn, source_name, territory, week_start, limit):
         )
         rows = cur.fetchall()
     return [
-        {"rank": rank, "title": title, "weekly_gross": _num(gross), "screen_count": screens}
-        for rank, title, gross, screens in rows
+        {"rank": rank, "title": title, "value": _num(value), "screen_count": screens}
+        for rank, title, value, screens in rows
     ]
 
 
@@ -80,6 +111,14 @@ def _is_number(value) -> bool:
 def validate_payload(payload: dict) -> list[str]:
     """Controlla che il JSON abbia la forma che il sito si aspetta; ritorna i problemi trovati."""
     problems = []
+
+    if payload.get("schema_version") != SCHEMA_VERSION:
+        problems.append(f"schema_version: {SCHEMA_VERSION} atteso")
+    metric = payload.get("metric")
+    if not (isinstance(metric, dict) and metric.get("key") in METRICS
+            and isinstance(metric.get("label"), str) and metric["label"]
+            and metric.get("unit") == METRICS[metric["key"]]["unit"]):
+        problems.append("metric: key (weekend_gross|weekend_admissions), label e unit coerenti attesi")
 
     for key in ("source", "territory", "currency", "latest_week", "note"):
         if not isinstance(payload.get(key), str) or not payload[key]:
@@ -99,8 +138,8 @@ def validate_payload(payload: dict) -> list[str]:
     else:
         for i, row in enumerate(trend):
             if not (isinstance(row, dict) and isinstance(row.get("week_start"), str)
-                    and _is_number(row.get("total_gross")) and isinstance(row.get("titles"), int)):
-                problems.append(f"weekly_trend[{i}]: week_start, total_gross, titles attesi")
+                    and _is_number(row.get("value")) and isinstance(row.get("titles"), int)):
+                problems.append(f"weekly_trend[{i}]: week_start, value, titles attesi")
 
     top = payload.get("top_titles")
     if not isinstance(top, list) or not top:
@@ -109,9 +148,9 @@ def validate_payload(payload: dict) -> list[str]:
         for i, row in enumerate(top):
             if not (isinstance(row, dict) and isinstance(row.get("rank"), int)
                     and isinstance(row.get("title"), str) and row["title"]
-                    and _is_number(row.get("weekly_gross"))
+                    and _is_number(row.get("value"))
                     and (row.get("screen_count") is None or isinstance(row["screen_count"], int))):
-                problems.append(f"top_titles[{i}]: rank, title, weekly_gross (screen_count opzionale) attesi")
+                problems.append(f"top_titles[{i}]: rank, title, value (screen_count opzionale) attesi")
 
     return problems
 
@@ -123,19 +162,29 @@ def build_payload(conn, source_name: str, territory: str) -> dict:
         raise SystemExit(f"health check in FAIL, nessun export: {failed}")
 
     latest_week = _latest_week(conn, source_name, territory)
+    metric = _pick_metric(conn, source_name, territory, latest_week)
+    meta = METRICS[metric]
+    note = (
+        "Dati aggregati dal box office italiano (fonte: ComingSoon). "
+        "Alcune settimane storiche possono mancare o presentare piccole anomalie di fonte."
+    )
+    if metric == "weekend_admissions":
+        note += (
+            " Dal 17 dicembre 2026 ComingSoon non pubblica piu' l'incasso del weekend ma gli spettatori: "
+            "la serie parte da quella settimana e non e' confrontabile con gli incassi precedenti."
+        )
     return {
+        "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source": source_name,
         "territory": territory,
         "currency": "EUR",
+        "metric": {"key": metric, "label": meta["label"], "unit": meta["unit"]},
         "latest_week": str(latest_week),
         "has_quality_warnings": any(r.level == WARN for r in results),
-        "note": (
-            "Dati aggregati dal box office italiano (fonte: ComingSoon). "
-            "Alcune settimane storiche possono mancare o presentare piccole anomalie di fonte."
-        ),
-        "weekly_trend": _weekly_trend(conn, source_name, territory, TREND_WEEKS),
-        "top_titles": _top_titles(conn, source_name, territory, latest_week, TOP_N),
+        "note": note,
+        "weekly_trend": _weekly_trend(conn, source_name, territory, metric, TREND_WEEKS),
+        "top_titles": _top_titles(conn, source_name, territory, metric, latest_week, TOP_N),
     }
 
 
