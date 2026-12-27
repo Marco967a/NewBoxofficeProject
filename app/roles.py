@@ -55,6 +55,7 @@ TABLE_PRIVILEGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "match_candidates": (("SELECT", "INSERT", "DELETE"), ("SELECT",)),
     "schema_migrations": (("SELECT",), ("SELECT",)),  # l'app la legge per verificare che lo schema sia aggiornato
     "weekly_box_office_quarantine": (("SELECT",), ("SELECT",)),
+    "known_gaps": (("SELECT", "INSERT"), ("SELECT",)),  # togliere un buco e' un'operazione da owner
     "v_weekly_enriched": (("SELECT",), ("SELECT",)),
 }
 

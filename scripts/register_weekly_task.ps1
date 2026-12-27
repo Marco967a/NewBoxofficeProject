@@ -26,9 +26,12 @@ if ($Remove) {
 $repo = Split-Path -Parent $PSScriptRoot
 $script = Join-Path $repo "scripts\run_weekly.ps1"
 
+# conhost --headless: senza console visibile. Con Windows Terminal come terminale predefinito, un
+# powershell.exe avviato dall'Utilita di pianificazione puo' essere agganciato a una finestra di Terminal
+# che si chiude (codice di uscita 0xC000013A, Ctrl+C): in --headless non c'e' nessuna finestra da chiudere.
 $action = New-ScheduledTaskAction `
-    -Execute "powershell.exe" `
-    -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $script) `
+    -Execute "conhost.exe" `
+    -Argument ('--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $script) `
     -WorkingDirectory $repo
 
 $triggers = @(

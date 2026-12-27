@@ -87,7 +87,7 @@ class _DatabaseTestCase(unittest.TestCase):
         self.addCleanup(self.conn.close)
         with self.conn.cursor() as cur:
             cur.execute(
-                "TRUNCATE raw_snapshots, weekly_box_office, source_movies, movies, ingestion_runs RESTART IDENTITY CASCADE"
+                "TRUNCATE raw_snapshots, weekly_box_office, source_movies, movies, ingestion_runs, known_gaps RESTART IDENTITY CASCADE"
             )
         self.conn.commit()
         self.repo = WeeklyBoxOfficeRepository()
@@ -710,6 +710,32 @@ class HealthAndViewIntegrationTests(_DatabaseTestCase):
         for days_ago in (14, 7, 0):
             self.seed_week(days_ago, n=2, sid_prefix=f"g{days_ago}-")
         self.assertEqual("OK", self.check(self.health.check_gaps, "comingsoon", "IT", 12).level)
+
+    def test_known_gap_is_not_a_warning_but_stays_visible(self):
+        for days_ago in (28, 21, 7, 0):
+            self.seed_week(days_ago, n=2, sid_prefix=f"g{days_ago}-")
+        gap = date.today() - timedelta(days=14)
+        self.q("INSERT INTO known_gaps (source_name, territory, week_start, reason) VALUES ('comingsoon', 'IT', %s, 'test')", (gap,))
+        self.conn.commit()
+
+        result = self.check(self.health.check_gaps, "comingsoon", "IT", 12)
+
+        self.assertEqual("OK", result.level)
+        self.assertIn("note", result.message)
+        self.assertIn(str(gap), result.message)
+
+    def test_unknown_gap_still_warns_next_to_a_known_one(self):
+        for days_ago in (35, 28, 7, 0):  # mancano 21 e 14 giorni fa
+            self.seed_week(days_ago, n=2, sid_prefix=f"g{days_ago}-")
+        known = date.today() - timedelta(days=21)
+        self.q("INSERT INTO known_gaps (source_name, territory, week_start, reason) VALUES ('comingsoon', 'IT', %s, 'test')", (known,))
+        self.conn.commit()
+
+        result = self.check(self.health.check_gaps, "comingsoon", "IT", 12)
+
+        self.assertEqual("WARN", result.level)
+        self.assertIn("1 settimane mancanti", result.message)
+        self.assertIn("1 gia' note", result.message)
 
     # --- integrità e anomalie ---------------------------------------------------------------
 

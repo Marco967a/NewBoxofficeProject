@@ -15,6 +15,8 @@ $logDir = Join-Path $repo "logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log = Join-Path $logDir ("weekly_{0:yyyyMMdd_HHmmss}.log" -f (Get-Date))
 $env:PYTHONIOENCODING = "utf-8"
+# Senza questo, con l'output su file Python bufferizza: se il processo viene interrotto il log resta vuoto.
+$env:PYTHONUNBUFFERED = "1"
 
 # cmd.exe scrive l'output di Python cosi com'e (UTF-8): il redirect di PowerShell 5.1 lo convertirebbe in UTF-16.
 function Invoke-Logged([string]$title, [string[]]$pythonArgs) {
@@ -40,7 +42,21 @@ function Show-ToastNotification([string]$Title, [string]$Message) {
     [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
 }
 
+# Traccia di diagnosi: chi ha avviato lo script (es. conhost/Windows Terminal) e in quale sessione.
+try {
+    $parent = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $PID) |
+        ForEach-Object { Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $_.ParentProcessId) }
+    $parentName = if ($parent) { $parent.Name } else { "?" }
+} catch { $parentName = "?" }
+Add-Content -Path $log -Encoding utf8 -Value ("=== {0:s} avvio: pid={1} padre={2} sessione={3} ===" -f (Get-Date), $PID, $parentName, [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
+
 $pipelineExit = Invoke-Logged "pipeline (weekly + match)" @("main_v3.py")
+if ($pipelineExit -ne 0) {
+    # Un guasto transitorio (rete, sito lento) spesso passa da solo: un secondo tentativo costa poco.
+    Add-Content -Path $log -Encoding utf8 -Value ("=== {0:s} pipeline fallita (exit {1}): secondo tentativo tra 90 secondi ===" -f (Get-Date), $pipelineExit)
+    Start-Sleep -Seconds 90
+    $pipelineExit = Invoke-Logged "pipeline (secondo tentativo)" @("main_v3.py")
+}
 $healthExit = Invoke-Logged "health check" @("scripts\health_check.py")
 Add-Content -Path $log -Encoding utf8 -Value ("=== {0:s} fine: pipeline={1} health={2} ===" -f (Get-Date), $pipelineExit, $healthExit)
 

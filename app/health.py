@@ -123,14 +123,37 @@ def missing_weeks(conn, source_name: str, territory: str, weeks: int) -> list:
     return [r[0] for r in rows]
 
 
+def known_gap_weeks(conn, source_name: str, territory: str) -> list:
+    rows = _all(
+        conn,
+        "SELECT week_start FROM known_gaps WHERE source_name = %s AND territory = %s ORDER BY week_start",
+        (source_name, territory),
+    )
+    return [r[0] for r in rows]
+
+
 def check_gaps(conn, source_name: str, territory: str, weeks: int) -> CheckResult:
-    """Settimane mancanti nelle ultime `weeks`, a partire dalla prima settimana mai caricata."""
+    """Settimane mancanti nelle ultime `weeks`, a partire dalla prima settimana mai caricata.
+
+    I buchi gia' registrati in known_gaps (non recuperabili) non fanno scattare il WARN: restano visibili
+    nel messaggio, ma come "noti".
+    """
     name = "buchi nello storico"
     missing = missing_weeks(conn, source_name, territory, weeks)
-    if not missing:
-        return CheckResult(name, OK, f"nessuna settimana mancante nelle ultime {weeks}")
-    shown = ", ".join(str(d) for d in missing[:6]) + (" …" if len(missing) > 6 else "")
-    return CheckResult(name, WARN, f"{len(missing)} settimane mancanti nelle ultime {weeks}: {shown}")
+    known = known_gap_weeks(conn, source_name, territory)
+    is_known = lambda d: any(abs((d - k).days) <= 3 for k in known)   # stessa tolleranza di missing_weeks
+    new = [d for d in missing if not is_known(d)]
+    old = [d for d in missing if is_known(d)]
+
+    def fmt(days):
+        return ", ".join(str(d) for d in days[:6]) + (" …" if len(days) > 6 else "")
+
+    if new:
+        extra = f"; {len(old)} gia' note ({fmt(old)})" if old else ""
+        return CheckResult(name, WARN, f"{len(new)} settimane mancanti nelle ultime {weeks}: {fmt(new)}{extra}")
+    if old:
+        return CheckResult(name, OK, f"{len(old)} settimane mancanti gia' note e non recuperabili: {fmt(old)}")
+    return CheckResult(name, OK, f"nessuna settimana mancante nelle ultime {weeks}")
 
 
 def check_integrity(conn, source_name: str) -> list[CheckResult]:
