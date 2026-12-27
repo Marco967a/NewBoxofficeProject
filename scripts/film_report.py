@@ -47,9 +47,12 @@ from app.db import get_connection
 SOURCE_NAME = "comingsoon"
 TERRITORY = "IT"
 
-# Palette di riferimento (dataviz): slot 1 blu, 2 arancio, 3 acqua; sequenziale blu.
-INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
-BLUE, BLUE_LIGHT, ORANGE, AQUA = "#257de0", "#84b9f3", "#f47230", "#00b894"
+# Tema scuro: sfondo nero, arancione scuro come colore principale, testi chiari.
+# BG deve coincidere con \definecolor{bg} nel template LaTeX (altrimenti si vede un bordo attorno ai grafici).
+BG = "#0d0d0d"
+INK, INK2, GRID, AXIS = "#f5f5f5", "#c9c9c9", "#2b2b2b", "#6e6e6e"   # testo, testo secondario, griglia, assi
+ORANGE, ORANGE_LIGHT = "#e8590c", "#f4a26b"     # serie principale; stima (lun-mer) in tinta piu' chiara
+COMPARE_COLORS = [INK, "#9a9a9a"]                # film di confronto: bianco e grigio, distinguibili dall'arancione
 MESI = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"]
 EXPECTED_COLS = [
     "external_movie_title", "week_start", "rank", "weekly_gross", "total_gross",
@@ -261,7 +264,7 @@ def style(ax):
         ax.spines[s].set_visible(False)
     for s in ("left", "bottom"):
         ax.spines[s].set_color(AXIS)
-    ax.tick_params(colors=INK2, labelsize=9, length=3)
+    ax.tick_params(colors=INK2, labelsize=9.5, length=3)
     ax.yaxis.grid(True, color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
 
@@ -269,7 +272,7 @@ def style(ax):
 def heading(fig, title, subtitle=None):
     fig.text(0.01, 0.975, title, ha="left", va="top", fontsize=12.5, fontweight="bold", color=INK)
     if subtitle:
-        fig.text(0.01, 0.905, subtitle, ha="left", va="top", fontsize=9, color=INK2)
+        fig.text(0.01, 0.905, subtitle, ha="left", va="top", fontsize=9.5, color=INK2)
 
 
 def xlabels(f):
@@ -288,8 +291,8 @@ def fig_incasso(f, m, out):
     x = range(m["n"])
     u = m["u"]
     w = f[u["col"]].astype(float)
-    ax.bar(x, w, width=0.58, color=BLUE, edgecolor="white", linewidth=1.5, label="Weekend (gio–dom)")
-    ax.bar(x, m["extra"], width=0.58, bottom=w, color=BLUE_LIGHT, edgecolor="white", linewidth=1.5,
+    ax.bar(x, w, width=0.58, color=ORANGE, edgecolor=BG, linewidth=1.5, label="Weekend (gio–dom)")
+    ax.bar(x, m["extra"], width=0.58, bottom=w, color=ORANGE_LIGHT, edgecolor=BG, linewidth=1.5,
            label="Lun–mer prima del weekend (ricavato)")
     top = (w + pd.Series(m["extra"])).max()
     for i, r in enumerate(f["rank"]):
@@ -301,7 +304,7 @@ def fig_incasso(f, m, out):
     ax.set_ylabel(u["ylabel"], color=INK2, fontsize=9)
     ax.set_ylim(0, top * 1.15)
     style(ax)
-    ax.legend(frameon=False, fontsize=8.5, loc="upper right", labelcolor=INK2)
+    ax.legend(frameon=False, fontsize=8.5, loc="upper right", labelcolor=INK)
     b = m["best_idx"]
     first_up = m["wow"][1] if m["n"] > 1 else None
     if b > 0 and first_up is not None:
@@ -317,10 +320,10 @@ def fig_budget(f, m, out):
     fig.subplots_adjust(top=0.76, bottom=0.17, left=0.10, right=0.86)
     x = list(range(m["n"]))
     t = f["total_gross"].astype(float) * m["usd_per_eur"]
-    ax.plot(x, t, color=BLUE, linewidth=2, marker="o", markersize=6, markeredgecolor="white", markeredgewidth=1.5)
-    ax.axhline(m["budget"], color=INK2, linewidth=1.2, linestyle=(0, (4, 3)))
+    ax.plot(x, t, color=ORANGE, linewidth=2.2, marker="o", markersize=6, markeredgecolor=BG, markeredgewidth=1.5)
+    ax.axhline(m["budget"], color=INK, linewidth=1.2, linestyle=(0, (4, 3)))
     ax.text(-0.35, m["budget"] + 0.08e6, f"Budget {it_dec(m['budget'] / 1e6, 1)} M\\$", va="bottom", ha="left",
-            fontsize=9, color=INK2)
+            fontsize=9.5, color=INK)
     ax.text(m["n"] - 0.5, t.iloc[-1], f"{it_dec(t.iloc[-1] / 1e6, 2)} M", va="center", ha="left",
             fontsize=9, color=INK, fontweight="bold")
     ax.set_xlim(-0.4, m["n"] + 0.1)
@@ -343,8 +346,8 @@ def fig_trend(f, m, out):
               ("Schermi", f["screen_count"], False, lambda v, _: it_int(v)),
               (m["u"]["per_screen"], pd.Series(m["per_screen"]), False, lambda v, _: it_int(v))]
     for ax, (ttl, s, inv, fmt) in zip(axes, panels):
-        ax.plot(x, s, color=BLUE, linewidth=2, marker="o", markersize=5, markeredgecolor="white", markeredgewidth=1)
-        ax.set_title(ttl, loc="left", fontsize=9, color=INK2)
+        ax.plot(x, s, color=ORANGE, linewidth=2.2, marker="o", markersize=5, markeredgecolor=BG, markeredgewidth=1)
+        ax.set_title(ttl, loc="left", fontsize=9, color=INK)
         ax.set_xticks(x)
         ax.set_xticklabels([f"{int(n)}°" for n in f["weeks_in_release"]])
         ax.yaxis.set_major_formatter(FuncFormatter(fmt))
@@ -364,7 +367,7 @@ def fig_variazione(f, m, out):
     fig.subplots_adjust(top=0.76, bottom=0.17, left=0.10, right=0.98)
     wow = m["wow"][1:]
     x = list(range(1, m["n"]))
-    ax.bar(x, wow, width=0.55, color=BLUE, edgecolor="white", linewidth=1.5)
+    ax.bar(x, wow, width=0.55, color=ORANGE, edgecolor=BG, linewidth=1.5)
     ax.axhline(0, color=AXIS, linewidth=1)
     for xi, v in zip(x, wow):
         ax.text(xi, v + (4 if v >= 0 else -4), f"{it_dec(v, 1, True)}%", ha="center",
@@ -387,24 +390,33 @@ def fig_variazione(f, m, out):
 def fig_confronto(f, m, idx, meta, out):
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
     fig.subplots_adjust(top=0.76, bottom=0.17, left=0.08, right=0.80)
-    colors = {meta["title"]: BLUE}
-    for ttl, c in zip(meta["compare"], [ORANGE, AQUA]):
+    colors = {meta["title"]: ORANGE}
+    for ttl, c in zip(meta["compare"], COMPARE_COLORS):
         colors[ttl] = c
     focus = meta["title"]
+    end_labels = []
     for ttl, (wk, vals) in idx.items():
         lw = 2.4 if ttl == focus else 1.8
         ax.plot(wk, vals, color=colors.get(ttl, INK2), linewidth=lw, marker="o", markersize=5.5,
-                markeredgecolor="white", markeredgewidth=1.2, zorder=3 if ttl == focus else 2)
-        if len(wk) < max(len(v[0]) for v in idx.values()):      # serie che finisce prima: etichetta sotto il punto
-            ax.text(wk[-1], vals[-1] - 5, f"{ttl} {it_dec(vals[-1], 0)}", va="top", ha="center", fontsize=9, color=INK)
-        else:
-            ax.text(wk[-1] + 0.12, vals[-1], f"{ttl} {it_dec(vals[-1], 0)}", va="center", ha="left",
-                    fontsize=9, color=INK)
+                markeredgecolor=BG, markeredgewidth=1.2, zorder=3 if ttl == focus else 2)
+        end_labels.append((vals[-1], wk[-1], f"{ttl} {it_dec(vals[-1], 0)}"))
+    # etichette a destra dell'ultimo punto; se due finiscono vicine (stessa zona in x e y) si distanziano in altezza
+    min_gap, placed = 7.0, []
+    for y, xend, txt in sorted(end_labels):
+        ly = y
+        for px, py in placed:
+            if abs(px - xend) < 2.5 and ly < py + min_gap:
+                ly = py + min_gap
+        ax.text(xend + 0.12, ly, txt, va="center", ha="left", fontsize=9.5, color=INK)
+        placed.append((xend, ly))
     ax.axhline(100, color=AXIS, linewidth=1)
-    ax.set_xlim(1.8, 6.1)
-    ax.set_xticks(range(2, 7))
-    ax.set_xticklabels([f"{i}°" for i in range(2, 7)])
-    ax.set_ylim(0, 115)
+    # limiti dai dati: nessuna serie viene tagliata, qualunque sia la durata in sala o il picco dell'indice
+    last_wk = max(max(wk) for wk, _ in idx.values())
+    top_idx = max(max(v) for _, v in idx.values())
+    ax.set_xlim(1.8, last_wk + 1.1)     # spazio a destra per le etichette finali
+    ax.set_xticks(range(2, last_wk + 1))
+    ax.set_xticklabels([f"{i}°" for i in range(2, last_wk + 1)])
+    ax.set_ylim(0, max(115, top_idx * 1.1))
     ax.set_ylabel("indice (2° weekend = 100)", color=INK2, fontsize=9)
     style(ax)
     t3 = {k: dict(zip(*v)).get(3) for k, v in idx.items()}
@@ -471,12 +483,16 @@ TEX = r"""\documentclass[10pt,a4paper]{article}
 \IfFileExists{italian.ldf}{\usepackage[italian]{babel}}{}% sillabazione italiana se installata
 \usepackage{booktabs,graphicx,array,enumitem,xcolor}
 \usepackage[margin=18mm]{geometry}
-\definecolor{ink2}{HTML}{666666}
+\definecolor{bg}{HTML}{0D0D0D}
+\definecolor{ink}{HTML}{F5F5F5}
+\definecolor{ink2}{HTML}{C9C9C9}
+\definecolor{accent}{HTML}{E8590C}
+\pagecolor{bg}\color{ink}
 \setlength{\parindent}{0pt}
-\setlist[itemize]{leftmargin=1.2em,itemsep=2pt,topsep=3pt}
+\setlist[itemize]{leftmargin=1.2em,itemsep=2pt,topsep=3pt,label={\color{accent}\textbullet}}
 \pagestyle{empty}
 \begin{document}
-{\LARGE\bfseries @@TITLE@@}\\[2pt]
+{\LARGE\bfseries\color{accent} @@TITLE@@}\\[2pt]
 {\small\color{ink2} Report film · Italia · dati ComingSoon.it e TMDb · generato il @@DATE@@}
 
 \vspace{8pt}
@@ -488,7 +504,7 @@ TEX = r"""\documentclass[10pt,a4paper]{article}
 \end{tabular}
 
 \vspace{8pt}
-\textbf{Spunti per il creator}
+{\bfseries\color{accent}Spunti per il creator}
 \begin{itemize}
 @@TAKEAWAYS@@
 \end{itemize}
@@ -506,7 +522,7 @@ TEX = r"""\documentclass[10pt,a4paper]{article}
 
 \vspace{4pt}
 \begin{minipage}{\linewidth}
-\textbf{Dati per weekend}\\[3pt]
+{\bfseries\color{accent}Dati per weekend}\\[3pt]
 {\small
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
@@ -518,7 +534,7 @@ Settimana & Pos. & @@TABLE_W@@ & Schermi & @@TABLE_PS@@ & Totale (\texteuro) & V
 \end{minipage}
 
 \vspace{8pt}
-\textbf{Note sui dati}
+{\bfseries\color{accent}Note sui dati}
 \begin{itemize}\small
 @@UNIT_NOTE@@
 \item Le barre chiare del primo grafico (giorni lunedì--mercoledì) sono ricavate dalla differenza tra due totali successivi meno il weekend: sono una stima.
@@ -603,7 +619,8 @@ def main():
     m = compute(f, meta, film_unit(f, a.film))
     idx = compare_index(df, [meta["title"]] + a.compare)
 
-    plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": "white", "axes.facecolor": "white"})
+    plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": BG, "axes.facecolor": BG,
+                         "savefig.facecolor": BG, "text.color": INK, "axes.labelcolor": INK2})
     fig_incasso(f, m, out)
     if m["budget"] > 0:
         fig_budget(f, m, out)
