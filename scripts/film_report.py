@@ -640,13 +640,13 @@ TEX = r"""\documentclass[10pt,a4paper]{article}
 \begin{minipage}{\linewidth}
 \sectionhead{Dati per weekend}
 \begin{cardbox}
-\begin{tabular}{@{}lrrrrrr@{}}
+\begin{tabular*}{\linewidth}{@{}l@{\extracolsep{\fill}}rrrrrr@{}}
 \toprule
 \textbf{Settimana} & \textbf{Pos.} & \textbf{@@TABLE_W@@} & \textbf{Schermi} & \textbf{@@TABLE_PS@@} & \textbf{Totale (€)} & \textbf{Var.} \\
 \midrule
 @@ROWS@@
 \bottomrule
-\end{tabular}
+\end{tabular*}
 \end{cardbox}
 \end{minipage}
 
