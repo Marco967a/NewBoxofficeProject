@@ -96,6 +96,13 @@ def tex_escape(s):
     return s
 
 
+def short_title(title, limit=28):
+    """Titolo abbreviato per etichette e frasi: toglie il sottotitolo italiano (" - ...") e, se resta troppo lungo,
+    tronca con i puntini. L'intestazione e le note del report usano sempre il titolo completo."""
+    t = title.split(" - ")[0].strip() if " - " in title else title
+    return t if len(t) <= limit else t[:limit - 1].rstrip() + "…"
+
+
 def or_nd(value, fmt=str):
     return "n/d" if value is None or value != value else fmt(value)
 
@@ -152,6 +159,13 @@ def film_rows(df, title):
     gaps = f["week_start"].diff().dropna().dt.days
     if (gaps != 7).any():
         print(f"ATTENZIONE: '{title}' ha settimane non consecutive: {gaps.tolist()}", file=sys.stderr)
+    f.attrs["renumbered_from"] = None
+    first = int(f["weeks_in_release"].iloc[0])
+    if len(f) > 1 and not (gaps != 7).any() and list(f["weeks_in_release"]) != list(range(first, first + len(f))):
+        # Date consecutive ma numerazione di ComingSoon con salti (es. 1, 2, 4, 5): si rinumera in ordine,
+        # partendo dal primo valore pubblicato. Con settimane mancanti non si tocca nulla: non si sa quale e' giusta.
+        f.attrs["renumbered_from"] = [int(x) for x in f["weeks_in_release"]]
+        f["weeks_in_release"] = list(range(first, first + len(f)))
     if list(f["weeks_in_release"]) != list(range(1, len(f) + 1)):
         print(f"ATTENZIONE: '{title}' ha weeks_in_release non 1..n: {list(f['weeks_in_release'])}",
               file=sys.stderr)
@@ -370,13 +384,14 @@ def fig_trend(f, m, out):
               ("Schermi", f["screen_count"], False, lambda v, _: it_int(v)),
               (m["u"]["per_screen"], pd.Series(m["per_screen"]), False, lambda v, _: it_int(v))]
     for ax, (ttl, s, inv, fmt) in zip(axes, panels):
-        ax.plot(x, s, color=ORANGE, linewidth=2.2, marker="o", markersize=5, markeredgecolor=BG, markeredgewidth=1)
+        ax.plot(x, s, color=ORANGE, linewidth=2.2, marker="o", markersize=5, markeredgecolor=BG, markeredgewidth=1,
+                clip_on=False)   # i marcatori sul bordo (es. 1° posto) non vengono tagliati
         ax.set_title(ttl, loc="left", fontsize=9, color=INK)
         ax.set_xticks(x)
         ax.set_xticklabels([f"{int(n)}°" for n in f["weeks_in_release"]])
         ax.yaxis.set_major_formatter(FuncFormatter(fmt))
         if inv:
-            ax.set_ylim(max(f["rank"]) + 2, 1)
+            ax.set_ylim(max(f["rank"]) + 2, 0.4)
         else:
             ax.set_ylim(0, max(s) * 1.15)
         style(ax)
@@ -423,7 +438,7 @@ def fig_confronto(f, m, idx, meta, out):
         lw = 2.4 if ttl == focus else 1.8
         ax.plot(wk, vals, color=colors.get(ttl, INK2), linewidth=lw, marker="o", markersize=5.5,
                 markeredgecolor=BG, markeredgewidth=1.2, zorder=3 if ttl == focus else 2)
-        end_labels.append((vals[-1], wk[-1], f"{ttl} {it_dec(vals[-1], 0)}"))
+        end_labels.append((vals[-1], wk[-1], f"{short_title(ttl)} {it_dec(vals[-1], 0)}"))
     # etichette a destra dell'ultimo punto; se due finiscono vicine (stessa zona in x e y) si distanziano in altezza
     min_gap, placed = 7.0, []
     for y, xend, txt in sorted(end_labels):
@@ -446,10 +461,18 @@ def fig_confronto(f, m, idx, meta, out):
     t3 = {k: dict(zip(*v)).get(3) for k, v in idx.items()}
     others = [k for k in idx if k != focus and t3.get(k) is not None]
     if focus in t3 and t3[focus] is not None and others:
-        o = min(others, key=lambda k: t3[k])
-        title = (f"Al 3° weekend {focus} tiene ({it_dec(t3[focus], 0)}) mentre {o} scende a {it_dec(t3[o], 0)}")
+        lo, hi = min(others, key=lambda k: t3[k]), max(others, key=lambda k: t3[k])
+        mine = t3[focus]
+        focus_s, lo_s, hi_s = short_title(focus), short_title(lo), short_title(hi)
+        if mine > t3[hi]:        # meglio di tutti gli altri
+            title = f"Al 3° weekend {focus_s} tiene ({it_dec(mine, 0)}) più di {hi_s} ({it_dec(t3[hi], 0)})"
+        elif mine < t3[lo]:      # peggio di tutti gli altri
+            title = f"Al 3° weekend {focus_s} cala più di {lo_s}: indice {it_dec(mine, 0)} contro {it_dec(t3[lo], 0)}"
+        else:                    # in mezzo
+            title = (f"Al 3° weekend {focus_s} è a {it_dec(mine, 0)}, tra {lo_s} ({it_dec(t3[lo], 0)}) "
+                     f"e {hi_s} ({it_dec(t3[hi], 0)})")
     else:
-        title = f"Tenuta di {focus} rispetto ai film usciti nelle stesse settimane"
+        title = f"Tenuta di {short_title(focus)} rispetto ai film usciti nelle stesse settimane"
     heading(fig, title, "Incasso del weekend, indice 100 = secondo weekend di programmazione")
     save(fig, out, "fig5_confronto")
 
@@ -484,7 +507,7 @@ def takeaways(f, m, idx, meta):
     focus = meta["title"]
     at3 = {k: dict(zip(*v)).get(3) for k, v in idx.items()}
     if at3.get(focus) is not None and len(at3) > 1:
-        parti = [f"{tex_escape(k)} {it_dec(v, 0)}" for k, v in at3.items() if v is not None]
+        parti = [f"{tex_escape(short_title(k))} {it_dec(v, 0)}" for k, v in at3.items() if v is not None]
         t.append("Al 3° weekend, con indice 100 al secondo: " + ", ".join(parti) + ".")
     return t
 
@@ -564,11 +587,20 @@ Settimana & Pos. & @@TABLE_W@@ & Schermi & @@TABLE_PS@@ & Totale (\texteuro) & V
 \item Le barre chiare del primo grafico (giorni lunedì--mercoledì) sono ricavate dalla differenza tra due totali successivi meno il weekend: sono una stima.
 @@BUDGET_NOTE@@
 @@PREVIEW_NOTE@@
+@@RENUMBER_NOTE@@
 @@WORLD_NOTE@@
 \item @@COMPARE_NOTE@@
 \end{itemize}
 \end{document}
 """
+
+
+def renumber_note(f):
+    orig = f.attrs.get("renumbered_from")
+    if not orig:
+        return ""
+    return (r"\item Numerazione dei weekend corretta: ComingSoon pubblica " + ", ".join(f"{n}°" for n in orig)
+            + r" ma le date sono consecutive; i weekend sono rinumerati in ordine (1°, 2°, 3°\dots).")
 
 
 def preview_note(f, m):
@@ -612,6 +644,7 @@ def build_report(f, m, idx, meta, out, distributor):
                         "È un confronto indicativo: l'incasso è lordo al botteghino, non il ricavo del produttore."
                         if has_budget else r"\item Budget TMDb non disponibile: grafico e rapporto sul budget omessi."),
         "PREVIEW_NOTE": preview_note(f, m),
+        "RENUMBER_NOTE": renumber_note(f),
         "WORLD_NOTE": "" if has_world else
         r"\item L'incasso mondiale TMDb vale 0: rapporto sul mondiale e quota Italia non sono calcolabili.",
         "COMPARE_NOTE": tex_escape(
