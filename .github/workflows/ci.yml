@@ -75,5 +75,8 @@ jobs:
       - name: Static analysis (bandit)
         run: bandit -r app scripts init_db.py main_v3.py
 
+      # CVE-2026-137940 (pillow, dipendenza di matplotlib): crash in ImageMath con un TIFF costruito ad arte.
+      # Il progetto non legge immagini di terzi (matplotlib salva solo i propri PNG) e non esiste ancora una
+      # versione corretta (13.0.0 e' l'ultima). Da togliere quando esce la correzione.
       - name: Dependency audit (pip-audit)
-        run: pip-audit -r requirements.txt
+        run: pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
