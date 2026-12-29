@@ -467,6 +467,11 @@ def fig_variazione(f, m, out):
     save(fig, out, "fig4_variazione")
 
 
+def has_compare(idx, meta):
+    """Il confronto ha senso solo con il film in esame e almeno un altro film con il secondo weekend."""
+    return meta["title"] in idx and len(idx) > 1
+
+
 def fig_confronto(f, m, idx, meta, out):
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
     fig.subplots_adjust(top=0.76, bottom=0.17, left=0.08, right=0.80)
@@ -629,7 +634,7 @@ TEX = r"""\documentclass[10pt,a4paper]{article}
 \noindent\includegraphics[width=\linewidth]{fig1_incasso.pdf}\par\vspace{8pt}
 \noindent\includegraphics[width=\linewidth]{fig4_variazione.pdf}\par\vspace{8pt}
 \noindent\includegraphics[width=\linewidth]{fig3_andamento.pdf}\par\vspace{8pt}
-\noindent\includegraphics[width=\linewidth]{fig5_confronto.pdf}\par\vspace{8pt}
+@@FIG_COMPARE@@
 @@FIG_BUDGET@@
 
 \begin{minipage}{\linewidth}
@@ -655,7 +660,7 @@ TEX = r"""\documentclass[10pt,a4paper]{article}
 @@PREVIEW_NOTE@@
 @@RENUMBER_NOTE@@
 @@WORLD_NOTE@@
-\item @@COMPARE_NOTE@@
+@@COMPARE_NOTE@@
 \end{itemize}
 \end{tonebox}
 \end{minipage}
@@ -734,9 +739,13 @@ def build_report(f, m, idx, meta, out, distributor):
         "RENUMBER_NOTE": renumber_note(f),
         "WORLD_NOTE": "" if has_world else
         r"\item L'incasso mondiale TMDb vale 0: rapporto sul mondiale e quota Italia non sono calcolabili.",
-        "COMPARE_NOTE": tex_escape(
-            f"Confronto con {', '.join(meta['compare'])}: stesso indice sul secondo weekend di ciascun film."
-            if meta["compare"] else "Nessun film di confronto indicato."),
+        "FIG_COMPARE": (r"\noindent\includegraphics[width=\linewidth]{fig5_confronto.pdf}\par\vspace{8pt}"
+                        if has_compare(idx, meta) else ""),
+        "COMPARE_NOTE": (
+            r"\item " + tex_escape(f"Confronto con {', '.join(meta['compare'])}: stesso indice sul secondo weekend "
+                                   "di ciascun film.") if has_compare(idx, meta) else
+            r"\item " + tex_escape("Nessun film di confronto con dati utilizzabili (serve il secondo weekend): "
+                                   "grafico di confronto omesso.") if meta["compare"] else ""),
     }
     tex = TEX
     for k, v in rep.items():
@@ -783,7 +792,11 @@ def main():
         fig_budget(f, m, out)
     fig_trend(f, m, out)
     fig_variazione(f, m, out)
-    fig_confronto(f, m, idx, meta, out)
+    if has_compare(idx, meta):
+        fig_confronto(f, m, idx, meta, out)
+    else:   # niente confronto: toglie i file di un'esecuzione precedente, per non lasciare un grafico che il PDF non usa
+        for ext in ("pdf", "png"):
+            (out / f"fig5_confronto.{ext}").unlink(missing_ok=True)
     build_report(f, m, idx, meta, out, f["distributor"].iloc[0])
 
     recovered = it_dec(m["recovered"], 1) + "%" if m["recovered"] is not None else "n/d"
