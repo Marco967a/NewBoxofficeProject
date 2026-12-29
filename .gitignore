@@ -36,3 +36,6 @@ logs/
 
 # Export locale per il sito pubblico (va nel repo del sito, non qui)
 site_data/
+
+# Output locale dei report (PDF/PNG generati da scripts/film_report.py)
+out/

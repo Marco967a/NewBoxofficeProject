@@ -33,7 +33,7 @@
 <section class="cover">
   <h1>NewBoxofficeProject</h1>
   <div class="sub">Manuale utente e guida ai comandi</div>
-  <div class="meta">Pipeline box office italiano: ComingSoon &rarr; TMDB &rarr; PostgreSQL &rarr; sito vetrina<br>Aggiornato al 25 settembre 2026</div>
+  <div class="meta">Pipeline box office italiano: ComingSoon &rarr; TMDB &rarr; PostgreSQL &rarr; sito vetrina<br>Aggiornato al 29 dicembre 2026</div>
 </section>
 
 <section class="toc">
@@ -44,6 +44,7 @@
     <li>Configurazione e credenziali</li>
     <li>Comandi principali (riepilogo)</li>
     <li>Flussi di lavoro tipici</li>
+    <li>Report per singolo film</li>
     <li>Esecuzione pianificata e notifiche</li>
     <li>Test</li>
     <li>Risoluzione dei problemi</li>
@@ -91,7 +92,7 @@ python scripts/manage_secrets.py set tmdb_read_token     # chiede il token senza
 <h3>Ruoli PostgreSQL</h3>
 <table>
   <tr><th>Ruolo</th><th>Chi lo usa</th><th>Permessi</th></tr>
-  <tr><td><code>boxoffice_owner</code></td><td>migrate, backup</td><td>Proprietario, unico con DDL</td></tr>
+  <tr><td><code>boxoffice_owner</code></td><td>migrate, backup, rimozione dei buchi noti</td><td>Proprietario, unico con DDL</td></tr>
   <tr><td><code>boxoffice_app</code></td><td>pipeline, resolver, Wayback</td><td>SELECT / INSERT / UPDATE</td></tr>
   <tr><td><code>boxoffice_ro</code></td><td>health_check, verify_db</td><td>Solo SELECT</td></tr>
   <tr><td><code>boxoffice_test</code></td><td>test di integrazione</td><td>Solo database temporanei</td></tr>
@@ -109,7 +110,7 @@ python scripts/manage_secrets.py set tmdb_read_token     # chiede il token senza
   <tr><th style="width:44%">Comando</th><th>Cosa fa</th></tr>
   <tr><td><code>python main_v3.py</code></td><td>Pipeline completa: carica la classifica corrente, poi abbina i film a TMDB.</td></tr>
   <tr><td><code>python scripts/weekly_run.py</code></td><td>Solo caricamento della classifica ComingSoon corrente. Opzioni: <code>--source-name</code>, <code>--historical-start-date</code>, <code>--weeks</code>.</td></tr>
-  <tr><td><code>python scripts/resolve_matches.py</code></td><td>Abbina a TMDB i film senza <code>movie_id</code>.</td></tr>
+  <tr><td><code>python scripts/resolve_matches.py</code></td><td>Abbina a TMDB i film senza <code>movie_id</code>. Un candidato già assegnato a un altro film della stessa fonte non è abbinato in automatico: va in revisione (due titoli con lo stesso <code>movie_id</code> sono quasi sempre un errore).</td></tr>
   <tr><td><code>python scripts/resolve_matches.py --dry-run</code></td><td>Valuta gli abbinamenti senza scrivere.</td></tr>
   <tr><td><code>python scripts/resolve_matches.py --review</code></td><td>Elenca i match incerti con i candidati.</td></tr>
   <tr><td><code>python scripts/resolve_matches.py --set ID --tmdb-id N</code></td><td>Conferma a mano un match (ID di <code>source_movies</code> preso da <code>--review</code>).</td></tr>
@@ -121,7 +122,7 @@ python scripts/manage_secrets.py set tmdb_read_token     # chiede il token senza
 <h3>Controlli</h3>
 <table>
   <tr><th style="width:44%">Comando</th><th>Cosa fa</th></tr>
-  <tr><td><code>python scripts/health_check.py</code></td><td>Controlli di salute; esce con codice 1 se c'è un FAIL. Opzioni: <code>--strict</code> (anche i WARN sono errori), <code>--max-age-days</code>, <code>--gap-weeks</code>, <code>--territory</code>.</td></tr>
+  <tr><td><code>python scripts/health_check.py</code></td><td>Controlli di salute; esce con codice 1 se c'è un FAIL. Opzioni: <code>--strict</code> (anche i WARN sono errori), <code>--max-age-days</code>, <code>--gap-weeks</code>, <code>--territory</code>. Le settimane registrate come buchi noti compaiono come note, non come WARN.</td></tr>
   <tr><td><code>python scripts/verify_db.py</code></td><td>Conteggi e copertura dei <code>movie_id</code> (ruolo sola lettura).</td></tr>
   <tr><td><code>python test_project.py</code></td><td>Report di verifica di configurazione e ambiente.</td></tr>
 </table>
@@ -132,7 +133,10 @@ python scripts/manage_secrets.py set tmdb_read_token     # chiede il token senza
   <tr><td><code>python scripts/migrate.py</code></td><td>Applica le migrazioni mancanti e riapplica i privilegi.</td></tr>
   <tr><td><code>python scripts/migrate.py --status</code></td><td>Mostra lo stato delle migrazioni senza modificare nulla.</td></tr>
   <tr><td><code>python scripts/backup_db.py --label prima_di_x</code></td><td>Backup con <code>pg_dump</code> in <code>backups/</code>. Retention automatica: 30 giorni, minimo 3 dump (<code>--keep-days</code>, <code>--keep-min</code>).</td></tr>
-  <tr><td><code>python scripts/export_site_data.py</code></td><td>Esporta i KPI in JSON (<code>--out</code> per il percorso). Non scrive nulla se l'health check è in FAIL.</td></tr>
+  <tr><td><code>python scripts/export_site_data.py</code></td><td>Esporta i KPI in JSON (<code>--out</code> per il percorso). Non scrive nulla se l'health check è in FAIL. Schema v2: ogni valore indica la metrica (incasso in euro o spettatori) dell'ultima settimana.</td></tr>
+  <tr><td><code>python scripts/mark_gap.py --week 2026-11-26 --reason "..."</code></td><td>Registra una settimana mancante e non recuperabile (<code>--week</code> è il giovedì). Il motivo è obbligatorio.</td></tr>
+  <tr><td><code>python scripts/mark_gap.py --list</code></td><td>Elenca i buchi noti.</td></tr>
+  <tr><td><code>python scripts/mark_gap.py --remove 2026-11-26</code></td><td>Toglie un buco noto (richiede il ruolo owner).</td></tr>
   <tr><td><code>python scripts/recover_from_wayback.py --dry-run</code></td><td>Mostra quali settimane mancanti si possono recuperare dall'Internet Archive.</td></tr>
   <tr><td><code>python scripts/recover_from_wayback.py</code></td><td>Scrive le settimane recuperabili (poi lanciare <code>resolve_matches.py</code>).</td></tr>
 </table>
@@ -152,8 +156,8 @@ python scripts/manage_secrets.py set tmdb_read_token     # chiede il token senza
 <h3>Pianificazione</h3>
 <table>
   <tr><th style="width:44%">Comando</th><th>Cosa fa</th></tr>
-  <tr><td><code>.\scripts\run_weekly.ps1</code></td><td>Esecuzione non presidiata: pipeline, health check, notifica dei guasti, export KPI verso il sito. Scrive <code>logs\weekly_&lt;data&gt;.log</code>.</td></tr>
-  <tr><td><code>.\scripts\register_weekly_task.ps1</code></td><td>Registra l'attività di Windows (lunedì e venerdì alle 12:00). <code>-Time 09:30</code> cambia l'orario, <code>-Remove</code> la elimina.</td></tr>
+  <tr><td><code>.\scripts\run_weekly.ps1</code></td><td>Esecuzione non presidiata: pipeline, health check, notifica dei guasti, export KPI verso il sito. Se la pipeline fallisce, riprova una volta dopo 90 secondi. Scrive <code>logs\weekly_&lt;data&gt;.log</code>.</td></tr>
+  <tr><td><code>.\scripts\register_weekly_task.ps1</code></td><td>Registra l'attività di Windows (lunedì e venerdì alle 12:00). <code>-Time 09:30</code> cambia l'orario, <code>-Remove</code> la elimina. Parte senza finestra (<code>conhost --headless</code>).</td></tr>
   <tr><td><code>Start-ScheduledTask -TaskName "NewBoxOffice-WeeklyRun"</code></td><td>Avvio manuale dell'attività pianificata.</td></tr>
 </table>
 
@@ -188,7 +192,27 @@ FROM v_weekly_enriched
 WHERE week_start = (SELECT max(week_start) FROM weekly_box_office)
 ORDER BY rank;</pre>
 
-<h2>6. Esecuzione pianificata e notifiche</h2>
+<h2>6. Report per singolo film</h2>
+<p><code>scripts/film_report.py</code> genera un PDF di tre pagine per un film: scheda (TMDB), spunti per il creator,
+grafici e tabella dei weekend. Legge il database con il ruolo di sola lettura e richiede <code>latexmk</code> (MiKTeX).
+Lo stile è scuro: sfondo nero, arancione scuro per i dati, testi chiari.</p>
+<pre>python scripts/film_report.py --film "L'Estranea" --compare "Zustissia" "Altro film" --usd-per-eur 1.08 --out out/estranea
+python scripts/film_report.py --film "L'Estranea" --csv weekly.csv --out out/estranea   # senza database</pre>
+<table>
+  <tr><th style="width:30%">Opzione</th><th>Significato</th></tr>
+  <tr><td><code>--film</code></td><td>Titolo ComingSoon del film (obbligatorio). Il filtro è sul titolo, non sul <code>movie_id</code>.</td></tr>
+  <tr><td><code>--compare</code></td><td>Uno o più film da confrontare: indice 100 = secondo weekend di ciascuno.</td></tr>
+  <tr><td><code>--usd-per-eur</code></td><td>Cambio per confrontare l'incasso (euro) con il budget (dollari). Predefinito 1,0: <strong>senza conversione</strong>, quindi la quota di budget recuperato è indicativa.</td></tr>
+  <tr><td><code>--csv</code></td><td>Usa un CSV al posto del database: niente scheda film, il grafico del budget è omesso.</td></tr>
+  <tr><td><code>--out</code></td><td>Cartella di uscita (<code>report.pdf</code>, grafici PNG/PDF, <code>report.tex</code>). La cartella <code>out/</code> è esclusa da git.</td></tr>
+</table>
+<div class="note">
+  Il report si ferma con un messaggio se il film non ha un solo <code>movie_id</code> (abbinamento da risolvere con
+  <code>resolve_matches.py --review</code>) o se ha settimane in unità diverse (vedi sezione 10). Le barre chiare
+  del primo grafico (giorni lunedì&ndash;mercoledì) sono una stima.
+</div>
+
+<h2>7. Esecuzione pianificata e notifiche</h2>
 <p>ComingSoon <strong>non ha archivio</strong>: una settimana non caricata non si recupera facilmente, quindi la
 pipeline va eseguita ogni settimana. L'attività pianificata parte il lunedì e il venerdì alle 12:00 (il venerdì è
 una rete di sicurezza se il PC era spento). L'upsert è idempotente: rieseguire non crea duplicati.</p>
@@ -200,7 +224,7 @@ una rete di sicurezza se il PC era spento). L'upsert è idempotente: rieseguire 
   <li>Il codice di uscita compare come "Ultimo risultato" nell'Utilità di pianificazione.</li>
 </ul>
 
-<h2>7. Test</h2>
+<h2>8. Test</h2>
 <pre>python -m unittest discover --start-directory tests --verbose
 
 # test di integrazione con PostgreSQL (database temporaneo)
@@ -208,23 +232,32 @@ $env:RUN_DB_TESTS = "1"; python -m unittest tests.test_db_integration -v</pre>
 <p>I test standard non richiedono PostgreSQL, TMDB né <code>.env</code>. La CI su GitHub esegue la suite con
 Python 3.14, un servizio PostgreSQL 18, <code>bandit</code> e <code>pip-audit</code>.</p>
 
-<h2>8. Risoluzione dei problemi</h2>
+<h2>9. Risoluzione dei problemi</h2>
 <table>
   <tr><th style="width:38%">Sintomo</th><th>Cosa fare</th></tr>
   <tr><td>Errore "migrazioni da applicare"</td><td>Lancia <code>python scripts/migrate.py</code>. L'applicazione non esegue DDL.</td></tr>
   <tr><td>Health check in FAIL</td><td>Leggi il messaggio: pipeline ferma o dati incoerenti. Controlla l'ultimo log in <code>logs/</code>. I soli WARN (es. settimane storiche già perse) non sono guasti.</td></tr>
-  <tr><td>Settimana mancante</td><td>Prova <code>recover_from_wayback.py</code>; Wayback ha pochi snapshot, non tutte le settimane sono recuperabili.</td></tr>
+  <tr><td>Settimana mancante</td><td>Prova <code>recover_from_wayback.py</code>; Wayback ha pochi snapshot, non tutte le settimane sono recuperabili. Se non c'è nulla da fare, registrala con <code>mark_gap.py</code>: l'health check la segnala come nota.</td></tr>
+  <tr><td><code>film_report.py</code> si ferma: "unità miste" o "movie_id non univoco"</td><td>Il film ha settimane in euro e in spettatori (nessuna serie continua), oppure l'abbinamento TMDB è incerto: usa <code>resolve_matches.py --review</code>.</td></tr>
+  <tr><td>Esecuzione pianificata interrotta (codice <code>0xC000013A</code>)</td><td>Registra di nuovo l'attività con <code>register_weekly_task.ps1</code>: ora parte senza finestra.</td></tr>
   <tr><td><code>resolve_matches.py</code> esce con 1</td><td>La connessione al database è caduta a metà elenco: rilancia il comando, riprende dai film rimasti.</td></tr>
   <tr><td>Errore sul deposito credenziali</td><td>Verifica con <code>manage_secrets.py list</code> che il segreto esista; controlla di essere nella sessione utente corretta.</td></tr>
   <tr><td>Nessuna notifica ricevuta</td><td>La notifica desktop funziona solo a sessione aperta; per il webhook controlla <code>notify_webhook_url</code>.</td></tr>
   <tr><td>Un film ha un <code>[errore]</code> nel resolver</td><td>È un guasto TMDB o dati di quel solo film: gli altri proseguono. Riprova con <code>--retry</code>.</td></tr>
 </table>
 
-<h2>9. Limiti da conoscere</h2>
+<h2>10. Limiti da conoscere</h2>
 <div class="note">
   <strong>Niente archivio storico.</strong> ComingSoon serve sempre la classifica corrente e ignora le date: il backfill
   (<code>backfill_historical_weekly.py</code>) carica solo le settimane davvero presenti nella pagina. Lo storico si costruisce
   eseguendo la pipeline ogni settimana.
+</div>
+<div class="note">
+  <strong>Dal 17 dicembre 2026 ComingSoon pubblica gli spettatori, non più l'incasso del weekend in euro.</strong>
+  Le colonne <code>weekend_admissions</code> e <code>total_admissions</code> (migrazione 008) li conservano;
+  <code>weekly_gross</code> resta per lo storico e per le nuove settimane è vuoto: non si stima mai. Il totale in euro
+  (<code>total_gross</code>) c'è in entrambi i formati. Una serie non mescola le due unità: l'export dei KPI usa la
+  metrica dell'ultima settimana e <code>film_report.py</code> rifiuta i film con unità miste.
 </div>
 <ul>
   <li>Lo schema si modifica solo con nuove migrazioni in <code>migrations/</code>; una migrazione già applicata non va mai modificata (il checksum è verificato).</li>
