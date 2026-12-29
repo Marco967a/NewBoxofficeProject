@@ -74,7 +74,7 @@ def _weekly_trend(conn, source_name, territory, metric, weeks):
             GROUP BY week_start
             ORDER BY week_start DESC
             LIMIT %s
-            """,
+            """,  # nosec B608 - column viene solo da METRICS, mai da input esterno; i valori sono parametri
             (source_name, territory, weeks),
         )
         rows = cur.fetchall()
@@ -94,7 +94,7 @@ def _top_titles(conn, source_name, territory, metric, week_start, limit):
             WHERE source_name = %s AND territory = %s AND week_start = %s AND {column} IS NOT NULL
             ORDER BY rank
             LIMIT %s
-            """,
+            """,  # nosec B608 - column viene solo da METRICS, mai da input esterno; i valori sono parametri
             (source_name, territory, week_start, limit),
         )
         rows = cur.fetchall()

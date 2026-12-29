@@ -26,7 +26,7 @@ ComingSoon ("Inc. weekend"); total_gross e' il cumulato. Per questo la somma dei
 weekly_gross e' piu' bassa del totale.
 """
 import argparse
-import subprocess
+import subprocess  # nosec B404 - solo latexmk, con argomenti fissi e senza shell
 import sys
 from datetime import date
 from pathlib import Path
@@ -135,7 +135,7 @@ def load_weekly_db(conn, titles):
             WHERE source_name = %s AND territory = %s
               AND lower(btrim(external_movie_title)) = ANY(%s)
             ORDER BY week_start
-            """,
+            """,  # nosec B608 - cols sono costanti del modulo; i valori sono parametri %s
             (SOURCE_NAME, TERRITORY, keys),
         )
         rows = cur.fetchall()
@@ -586,7 +586,7 @@ def build_report(f, m, idx, meta, out, distributor):
     for k, v in rep.items():
         tex = tex.replace(f"@@{k}@@", v)
     (out / "report.tex").write_text(tex, encoding="utf-8")
-    r = subprocess.run(["latexmk", "-pdf", "-interaction=nonstopmode", "-halt-on-error", "report.tex"],
+    r = subprocess.run(["latexmk", "-pdf", "-interaction=nonstopmode", "-halt-on-error", "report.tex"],  # nosec B603 B607 - latexmk con argomenti fissi, nessuna shell, nessun input esterno
                        cwd=out, capture_output=True, text=True)
     if r.returncode != 0:
         print(r.stdout[-2500:], file=sys.stderr)
