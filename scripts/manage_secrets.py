@@ -18,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.credentials import KNOWN_NAMES, delete_secret, get_secret, set_secret, vault_backend_name
 from app.roles import RoleNames
 from app.settings import ENV_PATH
@@ -107,6 +108,7 @@ def cmd_import_env(args) -> None:
 
 
 def main() -> None:
+    ensure_utf8_output()
     parser = argparse.ArgumentParser(description="Gestione dei segreti nel deposito credenziali")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list").set_defaults(func=cmd_list)

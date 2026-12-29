@@ -8,6 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.parsers.comingsoon_parser import fetch_comingsoon_weekly_boxoffice
 from app.services.weekly_box_office_service import WeeklyBoxOfficeService
 
@@ -33,6 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    ensure_utf8_output()
     parser = build_parser()
     args = parser.parse_args()
 

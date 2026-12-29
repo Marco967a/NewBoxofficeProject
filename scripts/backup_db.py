@@ -21,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.settings import get_db_config
 
 BACKUP_DIR = REPO_ROOT / "backups"
@@ -57,6 +58,7 @@ def prune_old_backups(database: str, keep_days: int, keep_min: int) -> None:
 
 
 def main() -> None:
+    ensure_utf8_output()
     parser = argparse.ArgumentParser(description="Backup del database")
     parser.add_argument("--label", default="manuale", help="Etichetta nel nome del file")
     parser.add_argument("--database", help="Database da salvare (default: DB_NAME)")

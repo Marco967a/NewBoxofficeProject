@@ -8,6 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.services.movie_matching_service import MovieMatchingService
 
 
@@ -28,15 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def utf8_output(*streams) -> None:
-    """Imposta l'UTF-8 sull'output: la console di Windows (cp1252) non stampa i titoli originali in cirillico, giapponese, ecc."""
-    for stream in streams or (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):    # assente se l'output e' sostituito (es. catturato dai test)
-            stream.reconfigure(encoding="utf-8", errors="replace")
-
-
 def main() -> None:
-    utf8_output()
+    ensure_utf8_output()
     args = build_parser().parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s | %(levelname)s | %(message)s")
     service = MovieMatchingService()

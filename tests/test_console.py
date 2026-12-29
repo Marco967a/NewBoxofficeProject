@@ -1,4 +1,5 @@
 import io
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -7,7 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts import resolve_matches
+from app.console import ensure_utf8_output
 
 TITLE = "Балканский рубеж"   # titolo originale reale di un candidato TMDB: il cirillico non esiste in cp1252
 
@@ -25,13 +26,25 @@ class Utf8OutputTests(unittest.TestCase):
 
     def test_utf8_output_makes_the_title_printable(self) -> None:
         raw, console = self._console()
-        resolve_matches.utf8_output(console)
+        ensure_utf8_output(console)
         console.write(TITLE)
         console.flush()
         self.assertEqual(raw.getvalue().decode("utf-8"), TITLE)
 
     def test_streams_without_reconfigure_are_left_alone(self) -> None:
-        resolve_matches.utf8_output(io.StringIO())   # non deve sollevare eccezioni
+        ensure_utf8_output(io.StringIO())   # non deve sollevare eccezioni
+
+
+class ScriptsUseTheProtectionTests(unittest.TestCase):
+    def test_every_script_entry_point_sets_utf8_output(self) -> None:
+        """Uno script nuovo che stampa titoli dal database non deve dimenticare la protezione."""
+        missing = []
+        for path in sorted((REPO_ROOT / "scripts").glob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            has_entry = re.search(r"^def main\(|^if __name__ == ['\"]__main__['\"]:", text, flags=re.M)
+            if has_entry and "ensure_utf8_output()" not in text:
+                missing.append(path.name)
+        self.assertEqual(missing, [], f"script senza ensure_utf8_output(): {missing}")
 
 
 if __name__ == "__main__":

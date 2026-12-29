@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.db import get_connection
 from app.migrations import apply_pending, load_migrations, pending_migrations
 from app.roles import RoleNames, apply_object_grants
@@ -36,6 +37,7 @@ def _apply_grants(conn) -> None:
 
 
 def main() -> None:
+    ensure_utf8_output()
     parser = argparse.ArgumentParser(description="Migrazioni del database boxoffice")
     parser.add_argument("--status", action="store_true", help="Mostra le migrazioni da applicare senza eseguirle")
     args = parser.parse_args()

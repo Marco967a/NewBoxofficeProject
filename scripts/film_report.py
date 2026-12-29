@@ -49,6 +49,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.db import get_connection
 
 SOURCE_NAME = "comingsoon"
@@ -758,6 +759,7 @@ def build_report(f, m, idx, meta, out, distributor):
 
 
 def main():
+    ensure_utf8_output()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--film", required=True)
     ap.add_argument("--compare", nargs="*", default=[])

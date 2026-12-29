@@ -6,6 +6,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.db import get_connection
 
 QUERY_COUNT = "SELECT COUNT(*) FROM weekly_box_office WHERE source_name = %s"
@@ -23,6 +24,7 @@ QUERY_INCONSISTENT = """
 QUERY_UNLINKED = "SELECT COUNT(*) FROM weekly_box_office WHERE source_name = %s AND source_movie_ref IS NULL"
 
 if __name__ == '__main__':
+    ensure_utf8_output()
     source = 'comingsoon'
     with get_connection(role="ro") as conn:
         with conn.cursor() as cur:

@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.db import get_connection
 from app.health import missing_weeks
 from app.migrations import ensure_schema_current
@@ -27,6 +28,7 @@ ARCHIVED_URL = "comingsoon.it/cinema/boxoffice"
 
 
 def main() -> None:
+    ensure_utf8_output()
     parser = argparse.ArgumentParser(description="Recupero da Wayback delle settimane ComingSoon mancanti")
     parser.add_argument("--source-name", default="comingsoon")
     parser.add_argument("--territory", default="IT")

@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.credentials import get_secret, set_secret, vault_backend_name
 from app.roles import RoleNames, generate_password, setup_roles, verify_roles
 from app.settings import get_settings
@@ -34,6 +35,7 @@ def _admin_config(args) -> dict:
 
 
 def main() -> None:
+    ensure_utf8_output()
     parser = argparse.ArgumentParser(description="Ruoli PostgreSQL a privilegi minimi")
     parser.add_argument("--database", action="append", help="Database da configurare (ripetibile; default: DB_NAME)")
     parser.add_argument("--admin-user", default="postgres")

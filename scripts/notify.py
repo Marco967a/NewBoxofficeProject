@@ -15,11 +15,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.console import ensure_utf8_output
 from app.credentials import get_secret
 from app.notifications import describe_failure, send_webhook
 
 
 def main() -> None:
+    ensure_utf8_output()
     parser = argparse.ArgumentParser(description="Notifica sui guasti della pipeline settimanale")
     parser.add_argument("--pipeline-exit", type=int, required=True)
     parser.add_argument("--health-exit", type=int, required=True)
