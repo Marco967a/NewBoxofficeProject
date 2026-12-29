@@ -28,6 +28,7 @@ weekly_gross e' piu' bassa del totale.
 import argparse
 import subprocess  # nosec B404 - solo latexmk, con argomenti fissi e senza shell
 import sys
+import textwrap
 from datetime import date
 from pathlib import Path
 
@@ -147,13 +148,28 @@ def film_rows(df, title):
     f = df[df["title_key"] == key].reset_index(drop=True)
     if f.empty:
         sys.exit(f"Nessuna riga per il titolo '{title}'")
+    f, preview = split_preview(f)
     gaps = f["week_start"].diff().dropna().dt.days
     if (gaps != 7).any():
         print(f"ATTENZIONE: '{title}' ha settimane non consecutive: {gaps.tolist()}", file=sys.stderr)
     if list(f["weeks_in_release"]) != list(range(1, len(f) + 1)):
         print(f"ATTENZIONE: '{title}' ha weeks_in_release non 1..n: {list(f['weeks_in_release'])}",
               file=sys.stderr)
+    f.attrs["preview"] = preview
     return f
+
+
+def split_preview(f):
+    """Separa l'eventuale anteprima: se la prima settimana (weeks_in_release == 1) compare piu' volte, le righe
+    prima dell'ultima sono anteprime (es. proiezioni del giovedi' precedente l'uscita), non il debutto.
+
+    Escluderle evita un debutto e un "secondo weekend" falsati; il totale cumulato le comprende comunque.
+    """
+    firsts = f.index[f["weeks_in_release"] == 1]
+    if len(firsts) < 2:
+        return f, f.iloc[0:0]
+    cut = firsts[-1]
+    return f.iloc[cut:].reset_index(drop=True), f.iloc[:cut].reset_index(drop=True)
 
 
 def film_unit(f, title, strict=True):
@@ -223,7 +239,12 @@ def compute(f, meta, unit):
     m["total_eur"] = float(f["total_gross"].iloc[-1])             # totale in euro: c'e' in entrambi i formati
     m["wow"] = (w.pct_change() * 100).tolist()                      # variazione % weekend su weekend
     # giorni lun-mer che precedono ogni weekend: differenza tra totali meno il weekend (ricavato)
-    prev = t.shift(1).fillna(0)
+    pv = f.attrs.get("preview")
+    prev_total = 0.0
+    if pv is not None and len(pv):    # il cumulato del primo weekend comprende l'anteprima
+        last = pv[m["u"]["tot"]].iloc[-1]
+        prev_total = float(last) if last == last else float(pv[m["u"]["col"]].sum())
+    prev = t.shift(1).fillna(prev_total)
     m["extra"] = (t - prev - w).clip(lower=0).tolist()
     m["budget"] = float(meta["budget"])
     m["usd_per_eur"] = float(meta["usd_per_eur"])
@@ -270,9 +291,12 @@ def style(ax):
 
 
 def heading(fig, title, subtitle=None):
-    fig.text(0.01, 0.975, title, ha="left", va="top", fontsize=12.5, fontweight="bold", color=INK)
+    """Titolo e sottotitolo in alto; un titolo troppo lungo per la larghezza della figura va a capo."""
+    lines = textwrap.wrap(title, width=62) or [title]
+    fig.text(0.01, 0.975, "\n".join(lines), ha="left", va="top", fontsize=12.5, fontweight="bold", color=INK,
+             linespacing=1.15)
     if subtitle:
-        fig.text(0.01, 0.905, subtitle, ha="left", va="top", fontsize=9.5, color=INK2)
+        fig.text(0.01, 0.905 - 0.075 * (len(lines) - 1), subtitle, ha="left", va="top", fontsize=9.5, color=INK2)
 
 
 def xlabels(f):
@@ -539,11 +563,22 @@ Settimana & Pos. & @@TABLE_W@@ & Schermi & @@TABLE_PS@@ & Totale (\texteuro) & V
 @@UNIT_NOTE@@
 \item Le barre chiare del primo grafico (giorni lunedì--mercoledì) sono ricavate dalla differenza tra due totali successivi meno il weekend: sono una stima.
 @@BUDGET_NOTE@@
+@@PREVIEW_NOTE@@
 @@WORLD_NOTE@@
 \item @@COMPARE_NOTE@@
 \end{itemize}
 \end{document}
 """
+
+
+def preview_note(f, m):
+    pv = f.attrs.get("preview")
+    if pv is None or not len(pv):
+        return ""
+    parti = ", ".join(f"{day_label(r['week_start'])} ({int(r['rank'])}° posto, {it_int(r[m['u']['col']])}{m['u']['tex']})"
+                      for _, r in pv.iterrows())
+    return (r"\item Escluso come anteprima: " + parti + ". Il film compare due volte come prima settimana; "
+            "debutto, variazioni e grafici partono dal weekend successivo, il totale cumulato include l'anteprima.")
 
 
 def build_report(f, m, idx, meta, out, distributor):
@@ -576,6 +611,7 @@ def build_report(f, m, idx, meta, out, distributor):
                         rf"del budget (1 \texteuro{{}} = {it_dec(m['usd_per_eur'], 2)} \${fx_note}). "
                         "È un confronto indicativo: l'incasso è lordo al botteghino, non il ricavo del produttore."
                         if has_budget else r"\item Budget TMDb non disponibile: grafico e rapporto sul budget omessi."),
+        "PREVIEW_NOTE": preview_note(f, m),
         "WORLD_NOTE": "" if has_world else
         r"\item L'incasso mondiale TMDb vale 0: rapporto sul mondiale e quota Italia non sono calcolabili.",
         "COMPARE_NOTE": tex_escape(
