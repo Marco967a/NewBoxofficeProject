@@ -56,10 +56,9 @@ TERRITORY = "IT"
 
 # Linee guida grafiche SpacchiCinema: pagina grigio chiaro, testo nero carbone, corallo per gli accenti
 # (mai come colore del testo corrente), grafici come "box grafici" su carta scheda con bordo nero.
-PAGE, INK, CORAL, CORAL_DARK = "#EBEBEB", "#1A1A1A", "#FF7A5F", "#C23E22"
+INK, CORAL, CORAL_DARK = "#1A1A1A", "#FF7A5F", "#C23E22"   # il grigio di pagina #EBEBEB sta nel template LaTeX
 CARD, INK2, LINE, DASH, WHITE = "#F6F6F4", "#5D5D5D", "#CFCFCF", "#9A9A9A", "#FFFFFF"
 GRID, AXIS = LINE, INK                    # griglia leggera, assi neri
-BG = CARD                                 # fondo dei grafici (carta scheda)
 COMPARE_STYLES = [(INK, "-"), (INK2, (0, (5, 3)))]   # film di confronto: nero pieno e grigio tratteggiato
 
 # Caratteri: etichette, tabelle e grafici in DejaVu Sans; testo corrente e titoli in un Gothic leggibile
@@ -168,14 +167,14 @@ def load_weekly_db(conn, titles):
     return _finish(pd.DataFrame(rows, columns=cols))
 
 
-def film_rows(df, title):
+def film_rows(df, title, warn=True):
     key = _title_key(title)  # filtro per titolo, NON per movie_id (vedi abbinamenti errati)
     f = df[df["title_key"] == key].reset_index(drop=True)
     if f.empty:
         sys.exit(f"Nessuna riga per il titolo '{title}'")
     f, preview = split_preview(f)
     gaps = f["week_start"].diff().dropna().dt.days
-    if (gaps != 7).any():
+    if warn and (gaps != 7).any():
         print(f"ATTENZIONE: '{title}' ha settimane non consecutive: {gaps.tolist()}", file=sys.stderr)
     f.attrs["renumbered_from"] = None
     first = int(f["weeks_in_release"].iloc[0])
@@ -184,7 +183,7 @@ def film_rows(df, title):
         # partendo dal primo valore pubblicato. Con settimane mancanti non si tocca nulla: non si sa quale e' giusta.
         f.attrs["renumbered_from"] = [int(x) for x in f["weeks_in_release"]]
         f["weeks_in_release"] = list(range(first, first + len(f)))
-    if list(f["weeks_in_release"]) != list(range(1, len(f) + 1)):
+    if warn and list(f["weeks_in_release"]) != list(range(1, len(f) + 1)):
         print(f"ATTENZIONE: '{title}' ha weeks_in_release non 1..n: {list(f['weeks_in_release'])}",
               file=sys.stderr)
     f.attrs["preview"] = preview
@@ -293,11 +292,11 @@ def compute(f, meta, unit):
     return m
 
 
-def compare_index(df, titles):
+def compare_index(df, titles, focus=None):
     """Incasso weekend, indice 100 = secondo weekend (weeks_in_release == 2)."""
     out = {}
     for ttl in titles:
-        g = film_rows(df, ttl)
+        g = film_rows(df, ttl, warn=ttl != focus)   # il film in esame e' gia' stato segnalato in main()
         unit = film_unit(g, ttl, strict=False)
         if unit is None:
             print(f"ATTENZIONE: '{ttl}' escluso dal confronto (unita' miste o dati mancanti)", file=sys.stderr)
@@ -782,7 +781,7 @@ def main():
     meta = {"title": f["external_movie_title"].iloc[0], "compare": a.compare,
             "usd_per_eur": a.usd_per_eur, **movie}
     m = compute(f, meta, film_unit(f, a.film))
-    idx = compare_index(df, [meta["title"]] + a.compare)
+    idx = compare_index(df, [meta["title"]] + a.compare, focus=meta["title"])
 
     plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": CARD, "axes.facecolor": CARD,
                          "savefig.facecolor": CARD, "text.color": INK, "axes.labelcolor": INK2,

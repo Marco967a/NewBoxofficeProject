@@ -65,6 +65,8 @@ scripts/
 ├── run_weekly.ps1   Esecuzione non presidiata: pipeline + health check + pubblicazione sul sito, con log
 ├── register_weekly_task.ps1  Registra/rimuove l'attività pianificata di Windows
 ├── export_site_data.py  Esporta i KPI per il sito vetrina (boxoffice-site), niente se l'health check è in FAIL
+├── mark_gap.py      Registra (o toglie) una settimana mancante non recuperabile (tabella known_gaps)
+├── film_report.py   Report PDF per un singolo film (grafici, scheda TMDb, confronto con altri film)
 └── verify_db.py     Verifica i dati nel database
 migrations/          Migrazioni SQL numerate (001_baseline.sql, ...)
 init_db.py           Alias di scripts/migrate.py
@@ -327,6 +329,32 @@ pagina archiviata resta in `raw_snapshots`. Wayback ha pochi snapshot: nel perio
 non ogni settimana è recuperabile. **Non usare Box Office Mojo** come fonte alternativa: il suo `robots.txt` vieta
 l'accesso automatico e i dati sono convertiti in dollari.
 
+### Buchi noti
+
+Una settimana mancante che né la pipeline né Wayback riescono a recuperare si registra, con il motivo, nella tabella
+`known_gaps`: da quel momento l'health check la mostra come nota e non come WARN.
+
+```powershell
+python scripts/mark_gap.py --week 2026-11-26 --reason "PC spento, nessuno snapshot Wayback"   # il giovedì della settimana
+python scripts/mark_gap.py --list
+python scripts/mark_gap.py --remove 2026-11-26                                                # richiede il ruolo owner
+```
+
+### Report per singolo film
+
+```powershell
+python scripts/film_report.py --film "L'Estranea" --compare "Zustissia" "Altro film" --usd-per-eur 1.08 --out out/estranea
+```
+
+Genera `report.pdf` (A4, linee guida grafiche SpacchiCinema) con scheda del film, spunti, grafici e tabella dei weekend.
+Legge il database con il ruolo di sola lettura; `--csv` permette di provarlo senza database. Serve `latexmk` con
+`xelatex` (MiKTeX); il testo corrente usa Century Gothic se installato, altrimenti DejaVu Sans. Il film si cerca per
+titolo (non per `movie_id`) e il report si ferma se l'abbinamento TMDB è incerto o se le settimane sono in unità
+diverse (incasso fino a novembre 2026, spettatori da dicembre). Le anteprime (prima settimana ripetuta) sono escluse da
+debutto e variazioni, e i salti di numerazione di ComingSoon con date consecutive sono rinumerati: entrambi i casi
+compaiono nelle note del PDF. Il grafico di confronto c'è solo se ci sono altri film con il secondo weekend. La cartella
+`out/` è esclusa da git.
+
 ### Vista per le analisi
 
 `v_weekly_enriched` unisce classifica, film TMDB e stato del match (titolo TMDB e originale, generi, durata,
@@ -416,6 +444,9 @@ l'ultimo valore visto, aggiornato a ogni upsert). Il `rank` è un attributo, qui
 aggiorna le righe esistenti invece di sovrascrivere il film sbagliato.
 `movie_id` è una FK verso `movies(id)` (`ON DELETE SET NULL`) e un nuovo caricamento non lo azzera mai;
 `source_movie_ref` punta al film della sorgente in `source_movies`.
+Dal 17 dicembre 2026 ComingSoon pubblica gli spettatori del weekend e non più l'incasso: `weekend_admissions` e
+`total_admissions` (migrazione 008) li conservano, mentre `weekly_gross` resta per lo storico e per le settimane nuove
+è vuoto (mai stimato). `total_gross`, il totale in euro, c'è in entrambi i formati.
 
 ### `match_candidates`
 
@@ -437,6 +468,11 @@ Viene salvata anche se il caricamento fallisce, così si può rielaborare senza 
 
 Registra pipeline, fonte, stato, timestamp, numero di record letti e scritti
 ed eventuali errori.
+
+### `known_gaps`
+
+Settimane mancanti e non recuperabili, con il motivo (migrazione 009). Chiave `(source_name, territory, week_start)`.
+Si scrive con `scripts/mark_gap.py`; l'health check le mostra come note e non come WARN.
 
 ## Ciclo di vita e retention dei dati
 
