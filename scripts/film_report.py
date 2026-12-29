@@ -8,6 +8,10 @@ Uso:
 
 I dati settimanali vengono letti dalla vista v_weekly_enriched (fonte comingsoon, territorio IT);
 la scheda del film (budget, generi, durata, ...) dalla tabella movies, tramite il movie_id delle righe lette.
+Stile: linee guida grafiche di SpacchiCinema (A4, sfondo #EBEBEB, testo #1A1A1A, corallo per gli accenti, grafici in
+box con bordo nero, piede "n / N"). La pagina si compila con xelatex (MiKTeX); il testo corrente usa Century Gothic se
+installato (Windows), altrimenti DejaVu Sans, che e' sempre quello di etichette, tabelle e grafici.
+
 Il filtro e' sul titolo normalizzato (lower(btrim(...)), come la colonna title_key), NON sul movie_id:
 un abbinamento errato non deve far entrare righe di altri film (es. il concerto BTS).
 
@@ -26,9 +30,9 @@ ComingSoon ("Inc. weekend"); total_gross e' il cumulato. Per questo la somma dei
 weekly_gross e' piu' bassa del totale.
 """
 import argparse
+import os
 import subprocess  # nosec B404 - solo latexmk, con argomenti fissi e senza shell
 import sys
-import textwrap
 from datetime import date
 from pathlib import Path
 
@@ -37,6 +41,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib import font_manager
+from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -48,12 +54,24 @@ from app.db import get_connection
 SOURCE_NAME = "comingsoon"
 TERRITORY = "IT"
 
-# Tema scuro: sfondo nero, arancione scuro come colore principale, testi chiari.
-# BG deve coincidere con \definecolor{bg} nel template LaTeX (altrimenti si vede un bordo attorno ai grafici).
-BG = "#0d0d0d"
-INK, INK2, GRID, AXIS = "#f5f5f5", "#c9c9c9", "#2b2b2b", "#6e6e6e"   # testo, testo secondario, griglia, assi
-ORANGE, ORANGE_LIGHT = "#e8590c", "#f4a26b"     # serie principale; stima (lun-mer) in tinta piu' chiara
-COMPARE_COLORS = [INK, "#9a9a9a"]                # film di confronto: bianco e grigio, distinguibili dall'arancione
+# Linee guida grafiche SpacchiCinema: pagina grigio chiaro, testo nero carbone, corallo per gli accenti
+# (mai come colore del testo corrente), grafici come "box grafici" su carta scheda con bordo nero.
+PAGE, INK, CORAL, CORAL_DARK = "#EBEBEB", "#1A1A1A", "#FF7A5F", "#C23E22"
+CARD, INK2, LINE, DASH, WHITE = "#F6F6F4", "#5D5D5D", "#CFCFCF", "#9A9A9A", "#FFFFFF"
+GRID, AXIS = LINE, INK                    # griglia leggera, assi neri
+BG = CARD                                 # fondo dei grafici (carta scheda)
+COMPARE_STYLES = [(INK, "-"), (INK2, (0, (5, 3)))]   # film di confronto: nero pieno e grigio tratteggiato
+
+# Caratteri: etichette, tabelle e grafici in DejaVu Sans; testo corrente e titoli in un Gothic leggibile
+# (Century Gothic, presente in Windows), con DejaVu Sans come ripiego se manca.
+MPL_TTF = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+WIN_FONTS = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+GOTHIC_FILES = ("GOTHIC.TTF", "GOTHICB.TTF", "GOTHICI.TTF", "GOTHICBI.TTF")
+HAS_GOTHIC = all((WIN_FONTS / n).exists() for n in GOTHIC_FILES)
+TITLE_FONT = "DejaVu Sans"
+if HAS_GOTHIC:
+    font_manager.fontManager.addfont(str(WIN_FONTS / "GOTHICB.TTF"))
+    TITLE_FONT = "Century Gothic"
 MESI = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"]
 EXPECTED_COLS = [
     "external_movie_title", "week_start", "rank", "weekly_gross", "total_gross",
@@ -64,8 +82,8 @@ NUMERIC_COLS = ["weekly_gross", "total_gross", "gross_per_screen"] + OPTIONAL_CO
 # Unita' del weekend: incasso in euro (fino a novembre 2026) o spettatori (da dicembre 2026)
 UNITS = {
     "gross": {"col": "weekly_gross", "tot": "total_gross", "label": "€", "name": "incasso",
-              "ylabel": "migliaia di €", "per_screen": "€ per schermo (weekend)", "tex": r"~\texteuro{}",
-              "table_w": r"Weekend (\texteuro)", "table_ps": r"\texteuro/schermo",
+              "ylabel": "migliaia di €", "per_screen": "€ per schermo (weekend)", "tex": "~€",
+              "table_w": "Weekend (€)", "table_ps": "€/schermo",
               "ps_phrase": "l'incasso per schermo varia del"},
     "admissions": {"col": "weekend_admissions", "tot": "total_admissions", "label": "spettatori", "name": "spettatori",
                    "ylabel": "migliaia di spettatori", "per_screen": "spettatori per schermo (weekend)",
@@ -299,18 +317,37 @@ def style(ax):
         ax.spines[s].set_visible(False)
     for s in ("left", "bottom"):
         ax.spines[s].set_color(AXIS)
-    ax.tick_params(colors=INK2, labelsize=9.5, length=3)
-    ax.yaxis.grid(True, color=GRID, linewidth=0.8)
+        ax.spines[s].set_linewidth(1.1)
+    ax.tick_params(colors=INK, labelsize=9.5, length=3)
+    ax.yaxis.grid(True, color=GRID, linewidth=0.9)
     ax.set_axisbelow(True)
+
+
+def wrap_to_width(fig, text, fontsize, left=0.02, right=0.03):
+    """Va a capo solo dove serve, misurando il testo reale (il Gothic ha una larghezza diversa da DejaVu)."""
+    renderer = fig.canvas.get_renderer()
+    max_px = fig.get_figwidth() * fig.dpi * (1 - left - right)
+    lines, cur = [], ""
+    for word in text.split():
+        cand = f"{cur} {word}".strip()
+        probe = fig.text(0, 0, cand, fontsize=fontsize, fontweight="bold", family=TITLE_FONT)
+        too_wide = probe.get_window_extent(renderer).width > max_px
+        probe.remove()
+        if too_wide and cur:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = cand
+    return lines + [cur] if cur else [text]
 
 
 def heading(fig, title, subtitle=None):
     """Titolo e sottotitolo in alto; un titolo troppo lungo per la larghezza della figura va a capo."""
-    lines = textwrap.wrap(title, width=62) or [title]
-    fig.text(0.01, 0.975, "\n".join(lines), ha="left", va="top", fontsize=12.5, fontweight="bold", color=INK,
-             linespacing=1.15)
+    lines = wrap_to_width(fig, title, fontsize=12)
+    fig.text(0.02, 0.965, "\n".join(lines), ha="left", va="top", fontsize=12, fontweight="bold", color=INK,
+             linespacing=1.2, family=TITLE_FONT)
     if subtitle:
-        fig.text(0.01, 0.905 - 0.075 * (len(lines) - 1), subtitle, ha="left", va="top", fontsize=9.5, color=INK2)
+        fig.text(0.02, 0.895 - 0.075 * (len(lines) - 1), subtitle, ha="left", va="top", fontsize=9, color=INK2)
 
 
 def xlabels(f):
@@ -318,6 +355,9 @@ def xlabels(f):
 
 
 def save(fig, out, name):
+    # box grafico: bordo nero da 1 px attorno al grafico (rettangolo appena dentro la figura, per non farlo tagliare)
+    fig.add_artist(Rectangle((0.003, 0.003), 0.994, 0.994, transform=fig.transFigure, fill=False,
+                             edgecolor=INK, linewidth=1.3))
     fig.savefig(out / f"{name}.pdf")
     fig.savefig(out / f"{name}.png", dpi=200)
     plt.close(fig)
@@ -325,17 +365,17 @@ def save(fig, out, name):
 
 def fig_incasso(f, m, out):
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
-    fig.subplots_adjust(top=0.78, bottom=0.17, left=0.10, right=0.98)
+    fig.subplots_adjust(top=0.77, bottom=0.17, left=0.10, right=0.97)
     x = range(m["n"])
     u = m["u"]
     w = f[u["col"]].astype(float)
-    ax.bar(x, w, width=0.58, color=ORANGE, edgecolor=BG, linewidth=1.5, label="Weekend (gio–dom)")
-    ax.bar(x, m["extra"], width=0.58, bottom=w, color=ORANGE_LIGHT, edgecolor=BG, linewidth=1.5,
+    ax.bar(x, w, width=0.58, color=CORAL, edgecolor=INK, linewidth=1.3, label="Weekend (gio–dom)")
+    ax.bar(x, m["extra"], width=0.58, bottom=w, color=WHITE, edgecolor=INK, linewidth=1.3, hatch="///",
            label="Lun–mer prima del weekend (ricavato)")
     top = (w + pd.Series(m["extra"])).max()
     for i, r in enumerate(f["rank"]):
         ax.text(i, w.iloc[i] + m["extra"][i] + top * 0.012, f"#{int(r)}", ha="center", va="bottom",
-                fontsize=9, color=INK2)
+                fontsize=9, color=INK, fontweight="bold")
     ax.set_xticks(list(x))
     ax.set_xticklabels(xlabels(f))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: it_int(v / 1000)))
@@ -358,7 +398,8 @@ def fig_budget(f, m, out):
     fig.subplots_adjust(top=0.76, bottom=0.17, left=0.10, right=0.86)
     x = list(range(m["n"]))
     t = f["total_gross"].astype(float) * m["usd_per_eur"]
-    ax.plot(x, t, color=ORANGE, linewidth=2.2, marker="o", markersize=6, markeredgecolor=BG, markeredgewidth=1.5)
+    ax.plot(x, t, color=CORAL_DARK, linewidth=2.6, marker="o", markersize=7, markerfacecolor=CORAL,
+            markeredgecolor=INK, markeredgewidth=1.3)
     ax.axhline(m["budget"], color=INK, linewidth=1.2, linestyle=(0, (4, 3)))
     ax.text(-0.35, m["budget"] + 0.08e6, f"Budget {it_dec(m['budget'] / 1e6, 1)} M\\$", va="bottom", ha="left",
             fontsize=9.5, color=INK)
@@ -384,8 +425,8 @@ def fig_trend(f, m, out):
               ("Schermi", f["screen_count"], False, lambda v, _: it_int(v)),
               (m["u"]["per_screen"], pd.Series(m["per_screen"]), False, lambda v, _: it_int(v))]
     for ax, (ttl, s, inv, fmt) in zip(axes, panels):
-        ax.plot(x, s, color=ORANGE, linewidth=2.2, marker="o", markersize=5, markeredgecolor=BG, markeredgewidth=1,
-                clip_on=False)   # i marcatori sul bordo (es. 1° posto) non vengono tagliati
+        ax.plot(x, s, color=CORAL_DARK, linewidth=2.4, marker="o", markersize=6, markerfacecolor=CORAL,
+                markeredgecolor=INK, markeredgewidth=1.2, clip_on=False)   # i marcatori sul bordo (es. 1° posto) non vengono tagliati
         ax.set_title(ttl, loc="left", fontsize=9, color=INK)
         ax.set_xticks(x)
         ax.set_xticklabels([f"{int(n)}°" for n in f["weeks_in_release"]])
@@ -406,8 +447,8 @@ def fig_variazione(f, m, out):
     fig.subplots_adjust(top=0.76, bottom=0.17, left=0.10, right=0.98)
     wow = m["wow"][1:]
     x = list(range(1, m["n"]))
-    ax.bar(x, wow, width=0.55, color=ORANGE, edgecolor=BG, linewidth=1.5)
-    ax.axhline(0, color=AXIS, linewidth=1)
+    ax.bar(x, wow, width=0.55, color=CORAL, edgecolor=INK, linewidth=1.3)
+    ax.axhline(0, color=INK, linewidth=1.1)
     for xi, v in zip(x, wow):
         ax.text(xi, v + (4 if v >= 0 else -4), f"{it_dec(v, 1, True)}%", ha="center",
                 va="bottom" if v >= 0 else "top", fontsize=9, color=INK)
@@ -429,15 +470,17 @@ def fig_variazione(f, m, out):
 def fig_confronto(f, m, idx, meta, out):
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
     fig.subplots_adjust(top=0.76, bottom=0.17, left=0.08, right=0.80)
-    colors = {meta["title"]: ORANGE}
-    for ttl, c in zip(meta["compare"], COMPARE_COLORS):
-        colors[ttl] = c
     focus = meta["title"]
+    looks = {focus: (CORAL_DARK, "-")}
+    for ttl, look in zip([t for t in meta["compare"] if t != focus], COMPARE_STYLES):
+        looks[ttl] = look
     end_labels = []
     for ttl, (wk, vals) in idx.items():
-        lw = 2.4 if ttl == focus else 1.8
-        ax.plot(wk, vals, color=colors.get(ttl, INK2), linewidth=lw, marker="o", markersize=5.5,
-                markeredgecolor=BG, markeredgewidth=1.2, zorder=3 if ttl == focus else 2)
+        color, dash = looks.get(ttl, (INK2, "-"))
+        lw = 3.0 if ttl == focus else 2.0
+        ax.plot(wk, vals, color=color, linestyle=dash, linewidth=lw, marker="o", markersize=6.5,
+                markerfacecolor=CORAL if ttl == focus else color, markeredgecolor=INK, markeredgewidth=1.2,
+                zorder=3 if ttl == focus else 2)
         end_labels.append((vals[-1], wk[-1], f"{short_title(ttl)} {it_dec(vals[-1], 0)}"))
     # etichette a destra dell'ultimo punto; se due finiscono vicine (stessa zona in x e y) si distanziano in altezza
     min_gap, placed = 7.0, []
@@ -448,7 +491,7 @@ def fig_confronto(f, m, idx, meta, out):
                 ly = py + min_gap
         ax.text(xend + 0.12, ly, txt, va="center", ha="left", fontsize=9.5, color=INK)
         placed.append((xend, ly))
-    ax.axhline(100, color=AXIS, linewidth=1)
+    ax.axhline(100, color=DASH, linewidth=1.1)
     # limiti dai dati: nessuna serie viene tagliata, qualunque sia la durata in sala o il picco dell'indice
     last_wk = max(max(wk) for wk, _ in idx.values())
     top_idx = max(max(v) for _, v in idx.values())
@@ -500,10 +543,10 @@ def takeaways(f, m, idx, meta):
         t.append(f"Dal {m['steep_from']}° weekend perde più della metà dell'incasso ogni settimana.")
     if m["recovered"] is not None:
         senza_cambio = " (senza conversione di valuta)" if m["usd_per_eur"] == 1.0 else ""
-        t.append(f"Incasso totale in Italia: {it_int(m['total_eur'])}~\\texteuro{{}}, pari al "
+        t.append(f"Incasso totale in Italia: {it_int(m['total_eur'])}~€, pari al "
                  f"{it_dec(m['recovered'], 1)}\\% del budget{senza_cambio}.")
     else:
-        t.append(f"Incasso totale in Italia: {it_int(m['total_eur'])}~\\texteuro{{}} (budget non disponibile).")
+        t.append(f"Incasso totale in Italia: {it_int(m['total_eur'])}~€ (budget non disponibile).")
     focus = meta["title"]
     at3 = {k: dict(zip(*v)).get(3) for k, v in idx.items()}
     if at3.get(focus) is not None and len(at3) > 1:
@@ -524,75 +567,113 @@ def week_table(f, m):
 
 
 TEX = r"""\documentclass[10pt,a4paper]{article}
-\usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
-\usepackage{lmodern,textcomp}
+\usepackage{fontspec}
 \IfFileExists{italian.ldf}{\usepackage[italian]{babel}}{}% sillabazione italiana se installata
-\usepackage{booktabs,graphicx,array,enumitem,xcolor}
-\usepackage[margin=18mm]{geometry}
-\definecolor{bg}{HTML}{0D0D0D}
-\definecolor{ink}{HTML}{F5F5F5}
-\definecolor{ink2}{HTML}{C9C9C9}
-\definecolor{accent}{HTML}{E8590C}
-\pagecolor{bg}\color{ink}
+\usepackage{booktabs,graphicx,array,enumitem,xcolor,fancyhdr,lastpage}
+% A4 verticale, margini delle linee guida SpacchiCinema
+\usepackage[top=16mm,bottom=18mm,left=22mm,right=20mm,footskip=8mm]{geometry}
+@@FONTS@@
+\definecolor{pagebg}{HTML}{EBEBEB}
+\definecolor{ink}{HTML}{1A1A1A}
+\definecolor{ink2}{HTML}{5D5D5D}
+\definecolor{coral}{HTML}{FF7A5F}
+\definecolor{coraldark}{HTML}{C23E22}
+\definecolor{card}{HTML}{F6F6F4}
+\definecolor{line}{HTML}{CFCFCF}
+\pagecolor{pagebg}\color{ink}
 \setlength{\parindent}{0pt}
-\setlist[itemize]{leftmargin=1.2em,itemsep=2pt,topsep=3pt,label={\color{accent}\textbullet}}
-\pagestyle{empty}
+\setlength{\parskip}{0pt}
+\setlength{\fboxsep}{7pt}\setlength{\fboxrule}{1pt}
+\raggedright\emergencystretch=2em
+\setlist[itemize]{leftmargin=1.5em,itemsep=3pt,topsep=2pt,label={\upshape\sffamily\color{coraldark}▸}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlength{\headheight}{12pt}
+\pagestyle{fancy}\fancyhf{}\renewcommand{\headrulewidth}{0pt}
+\fancyfoot[L]{\sffamily\fontsize{7.5}{9}\selectfont\color{ink2}SpacchiCinema · @@TITLE@@ · report film}
+\fancyfoot[R]{\sffamily\fontsize{7.5}{9}\selectfont\color{ink2}\thepage{} / \pageref{LastPage}}
+% Intestazione di sezione: DejaVu Sans 9 pt, maiuscolo spaziato, filetto nero
+\newcommand{\sectionhead}[1]{\par\vspace{10pt}{\sffamily\fontsize{9}{11}\selectfont\addfontfeature{LetterSpace=15}\MakeUppercase{#1}}\par\vspace{2pt}\noindent{\color{ink}\rule{\linewidth}{1.5pt}}\par\vspace{6pt}}
+% Chip: DejaVu Sans 8 pt corsivo, fondo bianco, bordo grigio
+\newcommand{\chip}[1]{{\setlength{\fboxsep}{3.5pt}\setlength{\fboxrule}{0.8pt}\fcolorbox{line}{white}{\sffamily\itshape\fontsize{8}{10}\selectfont #1}}}
+\newsavebox{\tbx}
+% Box grafico (scheda, tabella): fondo carta, bordo nero 1 px, DejaVu Sans
+\newenvironment{cardbox}{\par\noindent\begin{lrbox}{\tbx}\begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}\sffamily\fontsize{8.5}{11.5}\selectfont}{\end{minipage}\end{lrbox}\fcolorbox{ink}{card}{\usebox{\tbx}}\par}
+% Nota: fondo carta, bordo sinistro corallo 4 px, corsivo
+\newenvironment{tonebox}{\par\noindent\begin{lrbox}{\tbx}\begin{minipage}{\dimexpr\linewidth-3pt-2\fboxsep\relax}\itshape\fontsize{9}{12.5}\selectfont}{\end{minipage}\end{lrbox}\noindent\hbox{{\color{coral}\vrule width 3pt height \dimexpr\ht\tbx+\fboxsep\relax depth \dimexpr\dp\tbx+\fboxsep\relax}\colorbox{card}{\usebox{\tbx}}}\par}
 \begin{document}
-{\LARGE\bfseries\color{accent} @@TITLE@@}\\[2pt]
-{\small\color{ink2} Report film · Italia · dati ComingSoon.it e TMDb · generato il @@DATE@@}
+% Copertina: marchio, sopra-titolo, titolo con evidenziatore corallo, chip
+{\sffamily\bfseries\fontsize{9}{11}\selectfont\addfontfeature{LetterSpace=15}{\color{coral}\rule{9pt}{9pt}}\hspace{6pt}SPACCHICINEMA}\par\vspace{16pt}
+{\sffamily\fontsize{8.5}{11}\selectfont\color{ink2}\addfontfeature{LetterSpace=15}\MakeUppercase{Report film · Italia}}\par\vspace{5pt}
+{\fontsize{26}{32}\selectfont\bfseries\colorbox{coral}{\strut @@TITLE_SHORT@@}}\par
+@@TITLE_FULL@@
+\vspace{9pt}
+\chip{dati ComingSoon.it e TMDb}\hspace{4pt}\chip{@@N_WEEKENDS@@}\hspace{4pt}\chip{generato il @@DATE@@}
+\vspace{10pt}
 
-\vspace{8pt}
-\begin{tabular}{@{}ll@{\hspace{2em}}ll@{}}
-\textbf{Titolo internazionale} & @@TMDB_TITLE@@ & \textbf{Uscita} & @@RELEASE@@ \\
-\textbf{Generi} & @@GENRES@@ & \textbf{Durata} & @@RUNTIME@@ \\
-\textbf{Voto TMDb} & @@VOTE@@ & \textbf{Distributore} & @@DISTRIBUTOR@@ \\
+\begin{cardbox}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}L{28mm}L{42mm}@{\hspace{4mm}}L{32mm}L{40mm}@{}}
+\textbf{Titolo intern.} & @@TMDB_TITLE@@ & \textbf{Uscita} & @@RELEASE@@ \\[3pt]
+\textbf{Generi} & @@GENRES@@ & \textbf{Durata} & @@RUNTIME@@ \\[3pt]
+\textbf{Voto TMDb} & @@VOTE@@ & \textbf{Distributore} & @@DISTRIBUTOR@@ \\[3pt]
 \textbf{Budget} & @@BUDGET@@ & \textbf{Incasso mondiale} & @@WORLD@@ \\
 \end{tabular}
+\end{cardbox}
 
-\vspace{8pt}
-{\bfseries\color{accent}Spunti per il creator}
+\sectionhead{Spunti per il creator}
 \begin{itemize}
 @@TAKEAWAYS@@
 \end{itemize}
 
-\vspace{6pt}
-\includegraphics[width=\linewidth]{fig1_incasso.pdf}
-
-\includegraphics[width=\linewidth]{fig4_variazione.pdf}
-
-\includegraphics[width=\linewidth]{fig3_andamento.pdf}
-
-\includegraphics[width=\linewidth]{fig5_confronto.pdf}
-
+\sectionhead{Grafici}
+\noindent\includegraphics[width=\linewidth]{fig1_incasso.pdf}\par\vspace{8pt}
+\noindent\includegraphics[width=\linewidth]{fig4_variazione.pdf}\par\vspace{8pt}
+\noindent\includegraphics[width=\linewidth]{fig3_andamento.pdf}\par\vspace{8pt}
+\noindent\includegraphics[width=\linewidth]{fig5_confronto.pdf}\par\vspace{8pt}
 @@FIG_BUDGET@@
 
-\vspace{4pt}
 \begin{minipage}{\linewidth}
-{\bfseries\color{accent}Dati per weekend}\\[3pt]
-{\small
+\sectionhead{Dati per weekend}
+\begin{cardbox}
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-Settimana & Pos. & @@TABLE_W@@ & Schermi & @@TABLE_PS@@ & Totale (\texteuro) & Var. \\
+\textbf{Settimana} & \textbf{Pos.} & \textbf{@@TABLE_W@@} & \textbf{Schermi} & \textbf{@@TABLE_PS@@} & \textbf{Totale (€)} & \textbf{Var.} \\
 \midrule
 @@ROWS@@
 \bottomrule
-\end{tabular}}
+\end{tabular}
+\end{cardbox}
 \end{minipage}
 
-\vspace{8pt}
-{\bfseries\color{accent}Note sui dati}
-\begin{itemize}\small
+\begin{minipage}{\linewidth}
+\sectionhead{Note sui dati}
+\begin{tonebox}
+\begin{itemize}[leftmargin=1.3em,itemsep=2pt]
 @@UNIT_NOTE@@
-\item Le barre chiare del primo grafico (giorni lunedì--mercoledì) sono ricavate dalla differenza tra due totali successivi meno il weekend: sono una stima.
+\item Le barre a righe del primo grafico (giorni lunedì--mercoledì) sono ricavate dalla differenza tra due totali successivi meno il weekend: sono una stima.
 @@BUDGET_NOTE@@
 @@PREVIEW_NOTE@@
 @@RENUMBER_NOTE@@
 @@WORLD_NOTE@@
 \item @@COMPARE_NOTE@@
 \end{itemize}
+\end{tonebox}
+\end{minipage}
 \end{document}
 """
+
+
+def fonts_tex():
+    """Caratteri del report per fontspec: DejaVu Sans (da matplotlib) per etichette e tabelle, Century Gothic per il
+    testo corrente se c'e' (altrimenti DejaVu Sans). Si caricano da file, cosi' non dipendono dalle impostazioni di MiKTeX."""
+    sans = (r"\setsansfont{DejaVuSans.ttf}[Path=" + MPL_TTF.as_posix() + "/"
+            r",BoldFont=DejaVuSans-Bold.ttf,ItalicFont=DejaVuSans-Oblique.ttf,BoldItalicFont=DejaVuSans-BoldOblique.ttf]")
+    if HAS_GOTHIC:
+        main = (r"\setmainfont{GOTHIC.TTF}[Path=" + WIN_FONTS.as_posix() + "/"
+                r",BoldFont=GOTHICB.TTF,ItalicFont=GOTHICI.TTF,BoldItalicFont=GOTHICBI.TTF]")
+    else:
+        main = sans.replace(r"\setsansfont", r"\setmainfont")
+    return main + "\n" + sans
 
 
 def renumber_note(f):
@@ -619,6 +700,11 @@ def build_report(f, m, idx, meta, out, distributor):
     fx_note = ", cioè nessuna conversione" if m["usd_per_eur"] == 1.0 else ""
     rep = {
         "TITLE": tex_escape(meta["title"]),
+        "TITLE_SHORT": tex_escape(short_title(meta["title"], 24)),
+        "TITLE_FULL": (r"\vspace{4pt}{\itshape\small " + tex_escape(meta["title"]) + r"}\par"
+                       if short_title(meta["title"], 24) != meta["title"] else ""),
+        "N_WEEKENDS": f"{m['n']} weekend",
+        "FONTS": fonts_tex(),
         "DATE": date.today().strftime("%d/%m/%Y"),
         "TMDB_TITLE": tex_escape(or_nd(meta["tmdb_title"])),
         "RELEASE": or_nd(meta["release_date"], lambda d: pd.Timestamp(d).strftime("%d/%m/%Y")),
@@ -638,9 +724,10 @@ def build_report(f, m, idx, meta, out, distributor):
             r"\item Dal 17 dicembre 2026 ComingSoon pubblica gli \emph{spettatori} del weekend (giovedì--domenica) al "
             r"posto dell'incasso in euro: le colonne del weekend e i grafici sono in spettatori, il totale in tabella "
             r"resta l'incasso cumulato in euro."),
-        "FIG_BUDGET": r"\includegraphics[width=\linewidth]{fig2_budget.pdf}" if has_budget else "",
+        "FIG_BUDGET": (r"\noindent\includegraphics[width=\linewidth]{fig2_budget.pdf}\par\vspace{8pt}"
+                       if has_budget else ""),
         "BUDGET_NOTE": (r"\item Budget in dollari, incasso in euro: il rapporto usa il cambio indicato nel grafico "
-                        rf"del budget (1 \texteuro{{}} = {it_dec(m['usd_per_eur'], 2)} \${fx_note}). "
+                        rf"del budget (1 € = {it_dec(m['usd_per_eur'], 2)} \${fx_note}). "
                         "È un confronto indicativo: l'incasso è lordo al botteghino, non il ricavo del produttore."
                         if has_budget else r"\item Budget TMDb non disponibile: grafico e rapporto sul budget omessi."),
         "PREVIEW_NOTE": preview_note(f, m),
@@ -655,7 +742,7 @@ def build_report(f, m, idx, meta, out, distributor):
     for k, v in rep.items():
         tex = tex.replace(f"@@{k}@@", v)
     (out / "report.tex").write_text(tex, encoding="utf-8")
-    r = subprocess.run(["latexmk", "-pdf", "-interaction=nonstopmode", "-halt-on-error", "report.tex"],  # nosec B603 B607 - latexmk con argomenti fissi, nessuna shell, nessun input esterno
+    r = subprocess.run(["latexmk", "-xelatex", "-interaction=nonstopmode", "-halt-on-error", "report.tex"],  # nosec B603 B607 - latexmk con argomenti fissi, nessuna shell, nessun input esterno
                        cwd=out, capture_output=True, text=True)
     if r.returncode != 0:
         print(r.stdout[-2500:], file=sys.stderr)
@@ -688,8 +775,9 @@ def main():
     m = compute(f, meta, film_unit(f, a.film))
     idx = compare_index(df, [meta["title"]] + a.compare)
 
-    plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": BG, "axes.facecolor": BG,
-                         "savefig.facecolor": BG, "text.color": INK, "axes.labelcolor": INK2})
+    plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": CARD, "axes.facecolor": CARD,
+                         "savefig.facecolor": CARD, "text.color": INK, "axes.labelcolor": INK2,
+                         "axes.edgecolor": INK, "hatch.linewidth": 0.9})
     fig_incasso(f, m, out)
     if m["budget"] > 0:
         fig_budget(f, m, out)

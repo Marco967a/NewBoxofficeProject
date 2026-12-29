@@ -194,8 +194,10 @@ ORDER BY rank;</pre>
 
 <h2>6. Report per singolo film</h2>
 <p><code>scripts/film_report.py</code> genera un PDF di tre pagine per un film: scheda (TMDB), spunti per il creator,
-grafici e tabella dei weekend. Legge il database con il ruolo di sola lettura e richiede <code>latexmk</code> (MiKTeX).
-Lo stile è scuro: sfondo nero, arancione scuro per i dati, testi chiari.</p>
+grafici e tabella dei weekend. Legge il database con il ruolo di sola lettura e richiede <code>latexmk</code> con <code>xelatex</code> (MiKTeX).
+Lo stile segue le linee guida grafiche di SpacchiCinema: A4 verticale, sfondo grigio chiaro, grafici in box con bordo nero,
+corallo per gli accenti e piè di pagina «n / N». Il testo corrente è in Century Gothic (se presente in Windows, altrimenti
+DejaVu Sans); etichette, tabelle e grafici sono in DejaVu Sans.</p>
 <pre>python scripts/film_report.py --film "L'Estranea" --compare "Zustissia" "Altro film" --usd-per-eur 1.08 --out out/estranea
 python scripts/film_report.py --film "L'Estranea" --csv weekly.csv --out out/estranea   # senza database</pre>
 <table>
